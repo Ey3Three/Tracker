@@ -24,6 +24,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { JournalView } from './components/JournalView';
 import { LogPracticeModal } from './components/LogPracticeModal';
 import { PracticeView } from './components/PracticeView';
+import { SessionTimer } from './components/SessionTimer';
 import { ProgressView } from './components/ProgressView';
 import { SyncSheet } from './components/SyncSheet';
 import { TodayDashboard } from './components/TodayDashboard';
@@ -375,6 +376,34 @@ function YogaJourneyApp() {
     }
   }, [game.offer]);
 
+  // Full practice session finished: log today as practiced, then open the
+  // log so the journal is one tap away.
+  const handleSessionComplete = useCallback(
+    (minutes: number) => {
+      const t = todayKey();
+      const existing = ws.logs[t];
+      const line = `Full practice session: ${minutes} minutes`;
+      const base: PracticeLog = existing ? structuredClone(existing) : blankLog(t);
+      const logged: StoredLog = {
+        ...base,
+        duration: (base.duration || 0) + minutes,
+        notes: base.notes ? `${base.notes}\n${line}` : line,
+        pageId: existing?.pageId ?? null,
+        updatedAt: nowIso(),
+      };
+      armXpPop();
+      commit((w) => {
+        const deletedLogs = { ...w.deletedLogs };
+        delete deletedLogs[t];
+        return { ...w, logs: { ...w.logs, [t]: logged }, deletedLogs };
+      });
+      setDraft(structuredClone(logged));
+      setLogModalOpen(true);
+      showToast('Practice logged 🧘 Add your journal if you like.');
+    },
+    [ws.logs, armXpPop, commit, showToast],
+  );
+
   const handleLogTimerSession = useCallback(
     ({
       minutes,
@@ -558,6 +587,7 @@ function YogaJourneyApp() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
               >
+                <SessionTimer onComplete={handleSessionComplete} />
                 <PracticeView
                   logs={logs}
                   goals={goals}
