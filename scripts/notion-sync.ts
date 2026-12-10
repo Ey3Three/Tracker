@@ -20,8 +20,6 @@ const STATS_DS = 'b1a5bcd1-d3ba-4293-bab8-ad75759dddd1';
 const QUESTS_DS = '41bda0eb-6b0e-815f-9c3c-000b786836b6';
 const BADGES_DS = '41bda0eb-6b0e-81e2-94a2-000b75beda43';
 const STATS_PAGE = '3e6da0eb6b0e8185ad1fff27301f49f4';
-const DAY_LOG_DS = '173da0eb-6b0e-812e-957f-000b3f3b5541'; // Log Database [EB]: daily logs and focus reviews
-const TZ = 'America/New_York';
 
 const NOTION_VERSION = '2025-09-03';
 const DRY = process.argv.includes('--dry-run');
@@ -228,7 +226,7 @@ const goalValues = (g: PoseGoal) => ({
 async function main() {
   if (!NOTION_TOKEN) throw new Error('Set the NOTION_TOKEN secret (a Notion integration with read and update access).');
   if (!GIST_TOKEN) throw new Error('Set the GIST_TOKEN secret (the same GitHub token the app uses, with the gist scope).');
-  const counts = { logsToNotion: 0, logsFromNotion: 0, logsTrashed: 0, goalsToNotion: 0, goalsFromNotion: 0, goalsTrashed: 0, badges: 0, focusToNotion: 0 };
+  const counts = { logsToNotion: 0, logsFromNotion: 0, logsTrashed: 0, goalsToNotion: 0, goalsFromNotion: 0, goalsTrashed: 0, badges: 0 };
 
   const gistId = await findGist(GIST_TOKEN);
   const start: Workspace = (gistId && (await readGist(GIST_TOKEN, gistId))) || emptyWorkspace();
@@ -408,59 +406,6 @@ async function main() {
       });
     }
     counts.badges++;
-  }
-
-  // ----- Pomodoro sessions -> review rows on that day's log in Log Database [EB] -----
-  const pending = Object.values(ws.focus || {}).filter((f) => !f.pageId);
-  if (pending.length) {
-    try {
-      const daySchema = await schemaOf(DAY_LOG_DS);
-      const dayName = (iso: string) => new Date(iso).toLocaleDateString('en-US', { timeZone: TZ, month: 'long', day: 'numeric', year: 'numeric' });
-      const days = new Map<string, string>();
-      let cursor: string | undefined;
-      do {
-        const res = await notion(`/data_sources/${DAY_LOG_DS}/query`, 'POST', {
-          page_size: 100,
-          filter: { property: 'Select', select: { equals: 'daily log' } },
-          ...(cursor ? { start_cursor: cursor } : {}),
-        });
-        res.results.filter((p: any) => !p.in_trash).forEach((p: any) => {
-          const n = String(read(p, 'Name') || '').trim();
-          if (n && !days.has(n)) days.set(n, plain(p.id));
-        });
-        cursor = res.has_more ? res.next_cursor : undefined;
-      } while (cursor);
-      for (const f of pending.sort((a, b) => a.start.localeCompare(b.start))) {
-        const name = dayName(f.start);
-        let dayId = days.get(name);
-        if (!dayId) {
-          log(`Create daily log ${name}`);
-          if (!DRY) {
-            const created = await notion('/pages', 'POST', {
-              parent: { type: 'data_source_id', data_source_id: DAY_LOG_DS },
-              properties: write(daySchema, { Name: name, Select: 'daily log' }),
-            });
-            dayId = plain(created.id);
-            days.set(name, dayId);
-          }
-        }
-        log(`Focus: ${f.block} ${f.minutes} min on ${name}`);
-        if (!DRY && dayId) {
-          const page = await notion('/pages', 'POST', {
-            parent: { type: 'data_source_id', data_source_id: DAY_LOG_DS },
-            properties: {
-              ...write(daySchema, { Name: `${f.block} · ${f.minutes} min`, Select: 'review', 'Time in Flow': f.minutes, 'Parent Item': [dayId] }),
-              ...(daySchema['Start Time'] ? { 'Start Time': { date: { start: f.start } } } : {}),
-              ...(daySchema['End Time'] ? { 'End Time': { date: { start: f.end } } } : {}),
-            },
-          });
-          ws.focus[f.id] = { ...f, pageId: plain(page.id) };
-        }
-        counts.focusToNotion++;
-      }
-    } catch (err) {
-      log(`Focus sessions not copied yet: ${err instanceof Error ? err.message : err}`);
-    }
   }
 
   // ----- save back to the gist, keeping anything the app saved while this ran -----

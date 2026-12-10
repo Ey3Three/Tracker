@@ -54,18 +54,3 @@ describe('mergeWorkspaces', () => {
     expect(back.logs['2026-12-01'].notes).toBe('hi');
   });
 });
-
-describe('focus sessions', () => {
-  it('keeps every session from both copies and the Notion link', async () => {
-    const { emptyWorkspace, mergeWorkspaces } = await import('../src/sync/model');
-    const a = emptyWorkspace();
-    const b = emptyWorkspace();
-    const s1 = { id: 'focus-1', block: 'Study', start: '2026-12-09T20:00:00.000Z', end: '2026-12-09T20:25:00.000Z', minutes: 25, updatedAt: '2026-12-09T20:25:00.000Z', pageId: null };
-    a.focus[s1.id] = s1;
-    b.focus[s1.id] = { ...s1, pageId: 'abc' };
-    b.focus['focus-2'] = { ...s1, id: 'focus-2', block: 'Deep Work' };
-    const m = mergeWorkspaces(a, b);
-    expect(Object.keys(m.focus).sort()).toEqual(['focus-1', 'focus-2']);
-    expect(m.focus['focus-1'].pageId).toBe('abc');
-  });
-});

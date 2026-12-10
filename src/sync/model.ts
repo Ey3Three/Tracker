@@ -16,17 +16,6 @@ export type StoredGoal = PoseGoal & {
   pageId?: string | null;
 };
 
-/** One finished Pomodoro from a Notion page timer. The Notion sync copies it into Log Database [EB]. */
-export interface FocusSession {
-  id: string;
-  block: string;              // Deep Work, Study or Practice
-  start: string;              // ISO time
-  end: string;                // ISO time
-  minutes: number;
-  updatedAt: string;
-  pageId?: string | null;     // the review row in Log Database [EB], once synced
-}
-
 export interface Workspace {
   version: 1;
   logs: Record<string, StoredLog>;          // by date, one log per day
@@ -35,7 +24,6 @@ export interface Workspace {
   deletedGoals: Record<string, string>;     // goal id -> deletedAt
   restUsed: string[];                       // Mondays of weeks covered by a rest token
   quest: QuestRecord;
-  focus: Record<string, FocusSession>;      // Pomodoro sessions by id
   notionSyncedAt: string | null;            // last run of the daily Notion sync
 }
 
@@ -47,7 +35,6 @@ export const emptyWorkspace = (): Workspace => ({
   deletedGoals: {},
   restUsed: [],
   quest: { id: 'foundations', ...DEFAULT_QUEST_SEED },
-  focus: {},
   notionSyncedAt: null,
 });
 
@@ -80,7 +67,6 @@ function mergeKeyed<T extends { updatedAt: string; pageId?: string | null }>(
 export function mergeWorkspaces(a: Workspace, b: Workspace): Workspace {
   const logs = mergeKeyed(a.logs, b.logs, a.deletedLogs, b.deletedLogs);
   const goals = mergeKeyed(a.goals, b.goals, a.deletedGoals, b.deletedGoals);
-  const focus = mergeKeyed(a.focus || {}, b.focus || {}, {}, {}).items;
   const restUsed = [...new Set([...a.restUsed, ...b.restUsed])].sort();
   // The quest record comes from Notion through the sync; take the copy that sync saw last.
   const quest = later(b.notionSyncedAt, a.notionSyncedAt) ? b.quest : a.quest;
@@ -92,7 +78,6 @@ export function mergeWorkspaces(a: Workspace, b: Workspace): Workspace {
     deletedGoals: goals.deleted,
     restUsed,
     quest: quest || a.quest || b.quest,
-    focus,
     notionSyncedAt: later(b.notionSyncedAt, a.notionSyncedAt) ? b.notionSyncedAt : a.notionSyncedAt,
   };
 }
@@ -131,16 +116,6 @@ export function parseWorkspace(text: string | null | undefined): Workspace | nul
   ws.deletedGoals = tomb(raw.deletedGoals);
   if (Array.isArray(raw.restUsed)) ws.restUsed = raw.restUsed.filter(isDate);
   if (raw.quest && isDate(raw.quest.start) && isDate(raw.quest.end)) ws.quest = raw.quest;
-  if (raw.focus && typeof raw.focus === 'object') {
-    Object.values(raw.focus as Record<string, any>).forEach((f) => {
-      if (!f || typeof f.id !== 'string' || typeof f.start !== 'string' || typeof f.minutes !== 'number') return;
-      ws.focus[f.id] = {
-        block: 'Deep Work', end: f.start, pageId: null,
-        ...f,
-        updatedAt: typeof f.updatedAt === 'string' ? f.updatedAt : '1970-01-01T00:00:00.000Z',
-      };
-    });
-  }
   if (typeof raw.notionSyncedAt === 'string') ws.notionSyncedAt = raw.notionSyncedAt;
   return ws;
 }

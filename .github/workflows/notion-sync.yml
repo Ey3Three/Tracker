@@ -3,7 +3,7 @@ name: Sync with Notion
 on:
   workflow_dispatch:
   schedule:
-    - cron: '43 * * * *' # every hour, so Pomodoro sessions reach Today's Log the same day
+    - cron: '43 8 * * *' # daily, 3:43 am New York time (4:43 am in summer)
 
 permissions:
   contents: read
