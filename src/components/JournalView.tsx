@@ -248,7 +248,9 @@ export const JournalView: React.FC<JournalViewProps> = ({
                           />
                         )}
                         <span className="relative z-10">
-                          {MONTHS[mo - 1].slice(0, 3)} {String(y).slice(2)}
+                          {MONTHS[mo - 1]
+                            ? `${MONTHS[mo - 1].slice(0, 3)} ${String(y).slice(2)}`
+                            : m}
                         </span>
                       </button>
                     );
@@ -286,12 +288,34 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 ([, v]) => v && v.ability,
               );
 
-              const metaSegments: string[] = [];
-              if (l.duration) metaSegments.push(`${l.duration} min`);
-              if (l.style) metaSegments.push(l.style);
-              if (l.intensity) metaSegments.push(`Intensity ${l.intensity}/5`);
-              if (l.peaks?.length) metaSegments.push(l.peaks.join(', '));
-              if (isBonus) metaSegments.push('Bonus day');
+              const metaItems: { key: string; node: React.ReactNode }[] = [];
+              if (l.duration) metaItems.push({ key: 'dur', node: <span>{l.duration} min</span> });
+              if (l.style) metaItems.push({ key: 'style', node: <span>{l.style}</span> });
+              if (l.intensity) metaItems.push({ key: 'int', node: <span>Intensity {l.intensity}/5</span> });
+              if (l.peaks?.length) metaItems.push({ key: 'peaks', node: <span>{l.peaks.join(', ')}</span> });
+              if (isBonus) metaItems.push({ key: 'bonus', node: <span>Bonus day</span> });
+              if (l.felt?.length) metaItems.push({ key: 'felt', node: <span>Felt: {l.felt.join(', ')}</span> });
+              goalChecks.forEach(([pose, v]) => {
+                metaItems.push({
+                  key: `goal-${pose}`,
+                  node: (
+                    <span>
+                      {pose} {v.ability}/5
+                    </span>
+                  ),
+                });
+              });
+              if (l.pain) {
+                metaItems.push({
+                  key: 'pain',
+                  node: (
+                    <span className="text-red-600 dark:text-red-400 font-semibold">
+                      Pain{l.severity ? ` ${l.severity}/10` : ''}
+                      {l.painAreas?.length ? `: ${l.painAreas.join(', ')}` : ''}
+                    </span>
+                  ),
+                });
+              }
 
               return (
                 <motion.article
@@ -306,40 +330,14 @@ export const JournalView: React.FC<JournalViewProps> = ({
                       <h3 className="text-base font-bold text-zinc-950 dark:text-zinc-50">
                         {formatLongDate(l.date)}
                       </h3>
-                      {(metaSegments.length > 0 ||
-                        l.pain ||
-                        l.felt?.length > 0 ||
-                        goalChecks.length > 0) && (
+                      {metaItems.length > 0 && (
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                          {metaSegments.map((seg, i) => (
-                            <React.Fragment key={i}>
+                          {metaItems.map((item, i) => (
+                            <React.Fragment key={item.key}>
                               {i > 0 && <span aria-hidden="true">·</span>}
-                              <span>{seg}</span>
+                              {item.node}
                             </React.Fragment>
                           ))}
-                          {l.felt?.length > 0 && (
-                            <>
-                              {metaSegments.length > 0 && <span aria-hidden="true">·</span>}
-                              <span>Felt: {l.felt.join(', ')}</span>
-                            </>
-                          )}
-                          {goalChecks.map(([pose, v]) => (
-                            <React.Fragment key={pose}>
-                              <span aria-hidden="true">·</span>
-                              <span>
-                                {pose} {v.ability}/5
-                              </span>
-                            </React.Fragment>
-                          ))}
-                          {l.pain && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-red-600 dark:text-red-400 font-semibold">
-                                Pain{l.severity ? ` ${l.severity}/10` : ''}
-                                {l.painAreas?.length ? `: ${l.painAreas.join(', ')}` : ''}
-                              </span>
-                            </>
-                          )}
                         </div>
                       )}
                     </div>

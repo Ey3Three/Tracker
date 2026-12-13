@@ -20,7 +20,6 @@ const TIMER_STORAGE_KEY = 'yogaJourney.timerProtocol.v3';
 interface PracticeViewProps {
   logs: Map<string, PracticeLog>;
   goals: PoseGoal[];
-  busy: boolean;
   onLogTimerSession: (params: {
     minutes: number;
     poses: string[];
@@ -55,10 +54,21 @@ function loadSavedProtocol(): TimerProtocol {
   return { ...TIMER_PROTOCOLS.strength, poses: [] };
 }
 
+type NumericProtocolField = 'rounds' | 'prep' | 'prePassive' | 'active' | 'passive';
+
+function draftsFromProtocol(p: TimerProtocol): Record<NumericProtocolField, string> {
+  return {
+    rounds: String(p.rounds),
+    prep: String(p.prep),
+    prePassive: String(p.prePassive ?? 60),
+    active: String(p.active),
+    passive: String(p.passive),
+  };
+}
+
 export const PracticeView: React.FC<PracticeViewProps> = ({
   logs,
   goals,
-  busy,
   onLogTimerSession,
   onStepUpGoal,
   onAddGoal,
@@ -66,6 +76,10 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   onToast,
 }) => {
   const [protocol, setProtocol] = useState<TimerProtocol>(() => loadSavedProtocol());
+  const [numDrafts, setNumDrafts] = useState<Record<NumericProtocolField, string>>(() =>
+    draftsFromProtocol(protocol),
+  );
+  const [posesText, setPosesText] = useState(() => protocol.poses.join(', '));
   const [segmentIndex, setSegmentIndex] = useState(0);
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState(false);
@@ -82,6 +96,8 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const activeRowRef = useRef<HTMLDivElement | null>(null);
+  const startingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   leftRef.current = leftSecs;
   idxRef.current = segmentIndex;
@@ -121,6 +137,24 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     }
   };
 
+  const acquireWakeLock = async () => {
+    try {
+      if ('wakeLock' in navigator && (!wakeLockRef.current || wakeLockRef.current.released)) {
+        const sentinel = await navigator.wakeLock.request('screen');
+        if (!mountedRef.current) {
+          sentinel.release().catch(() => {});
+          return;
+        }
+        sentinel.addEventListener('release', () => {
+          if (wakeLockRef.current === sentinel) wakeLockRef.current = null;
+        });
+        wakeLockRef.current = sentinel;
+      }
+    } catch {
+      wakeLockRef.current = null;
+    }
+  };
+
   const releaseWakeLock = () => {
     if (wakeLockRef.current) {
       wakeLockRef.current.release().catch(() => {});
@@ -129,12 +163,15 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   };
 
   const resetTimerWithQueue = (nextQueue: ReturnType<typeof buildTimerQueue>) => {
+    const firstSecs = nextQueue[0] ? nextQueue[0].secs : 0;
     setRunning(false);
     releaseWakeLock();
     setDone(false);
     setWorkSecs(0);
+    idxRef.current = 0;
+    leftRef.current = firstSecs;
     setSegmentIndex(0);
-    setLeftSecs(nextQueue[0] ? nextQueue[0].secs : 0);
+    setLeftSecs(firstSecs);
   };
 
   const switchMode = (mode: TimerMode) => {
@@ -146,49 +183,90 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     const base = TIMER_PROTOCOLS[mode];
     const next: TimerProtocol = { ...base, poses: [...base.poses] };
     saveProtocol(next);
+    setNumDrafts(draftsFromProtocol(next));
+    setPosesText(next.poses.join(', '));
     resetTimerWithQueue(buildTimerQueue(next));
   };
 
   useEffect(() => {
     if (!running) return;
-    const interval = window.setInterval(() => {
-      const idx = idxRef.current;
-      const cur = queue[idx];
+    const tick = () => {
+      const now = Date.now();
+      let idx = idxRef.current;
+      let cur = queue[idx];
       if (!cur) return;
-      const prevLeft = leftRef.current;
-      const nextLeft = Math.max(0, (endAtRef.current - Date.now()) / 1000);
-      if (cur.kind !== 'prep') {
-        setWorkSecs((w) => w + Math.max(0, prevLeft - nextLeft));
-      }
-      const whole = Math.ceil(nextLeft);
-      if (whole !== lastWholeSecRef.current && whole > 0 && whole <= 3) {
-        beep(520, 0.08);
-      }
-      lastWholeSecRef.current = whole;
 
-      if (nextLeft <= 0) {
+      let addedWork = 0;
+      let transitioned = false;
+      let finished = false;
+      let lastTransitionKind: 'prep' | 'active' | 'passive' | null = null;
+
+      while (now >= endAtRef.current) {
+        if (cur.kind !== 'prep') {
+          addedWork += Math.max(0, leftRef.current);
+        }
         const nxtIdx = idx + 1;
         const nxt = queue[nxtIdx];
         if (!nxt) {
-          setRunning(false);
-          setDone(true);
-          setLeftSecs(0);
-          releaseWakeLock();
-          beep(990, 0.45);
-        } else {
-          setSegmentIndex(nxtIdx);
-          setLeftSecs(nxt.secs);
-          endAtRef.current = Date.now() + nxt.secs * 1000;
-          lastWholeSecRef.current = Math.ceil(nxt.secs);
-          beep(nxt.kind === 'active' ? 880 : 440, 0.2);
+          finished = true;
+          break;
+        }
+        idx = nxtIdx;
+        cur = nxt;
+        idxRef.current = idx;
+        endAtRef.current += nxt.secs * 1000;
+        leftRef.current = nxt.secs;
+        transitioned = true;
+        lastTransitionKind = nxt.kind;
+      }
+
+      if (finished) {
+        if (addedWork > 0) setWorkSecs((w) => w + addedWork);
+        setRunning(false);
+        setDone(true);
+        leftRef.current = 0;
+        setLeftSecs(0);
+        releaseWakeLock();
+        beep(990, 0.45);
+        return;
+      }
+
+      const nextLeft = Math.max(0, (endAtRef.current - now) / 1000);
+      if (cur.kind !== 'prep') {
+        addedWork += Math.max(0, leftRef.current - nextLeft);
+      }
+      if (addedWork > 0) setWorkSecs((w) => w + addedWork);
+
+      leftRef.current = nextLeft;
+      setLeftSecs(nextLeft);
+
+      if (transitioned) {
+        setSegmentIndex(idx);
+        lastWholeSecRef.current = Math.ceil(nextLeft);
+        if (lastTransitionKind) {
+          beep(lastTransitionKind === 'active' ? 880 : 440, 0.2);
         }
       } else {
-        setLeftSecs(nextLeft);
+        const whole = Math.ceil(nextLeft);
+        if (whole !== lastWholeSecRef.current && whole > 0 && whole <= 3) {
+          beep(520, 0.08);
+        }
+        lastWholeSecRef.current = whole;
       }
-    }, 150);
+    };
+
+    const interval = window.setInterval(tick, 150);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        tick();
+        acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [running, queue]);
 
@@ -196,63 +274,78 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     activeRowRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [segmentIndex]);
 
-  useEffect(() => () => releaseWakeLock(), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      releaseWakeLock();
+      audioCtxRef.current?.close().catch(() => {});
+      audioCtxRef.current = null;
+    };
+  }, []);
 
   const startOrPause = async () => {
+    if (startingRef.current) return;
     if (running) {
       setRunning(false);
       releaseWakeLock();
       return;
     }
-    let startLeft = leftSecs;
-    if (done) {
-      resetTimerWithQueue(queue);
-      startLeft = queue[0] ? queue[0].secs : 0;
-    }
     if (!queue.length) {
       onToast('Add at least one round to start.');
       return;
     }
+    startingRef.current = true;
     try {
-      if (!audioCtxRef.current) {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext })
-            .webkitAudioContext;
-        if (AudioCtx) audioCtxRef.current = new AudioCtx();
+      let startLeft = leftRef.current;
+      if (done) {
+        resetTimerWithQueue(queue);
+        startLeft = queue[0] ? queue[0].secs : 0;
       }
-      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-        await audioCtxRef.current.resume();
+      try {
+        if (!audioCtxRef.current) {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          if (AudioCtx) audioCtxRef.current = new AudioCtx();
+        }
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          await audioCtxRef.current.resume();
+        }
+      } catch {
+        audioCtxRef.current = null;
       }
-    } catch {
-      audioCtxRef.current = null;
+      await acquireWakeLock();
+      if (!mountedRef.current) return;
+      endAtRef.current = Date.now() + startLeft * 1000;
+      lastWholeSecRef.current = Math.ceil(startLeft);
+      beep(660, 0.15);
+      setRunning(true);
+    } finally {
+      startingRef.current = false;
     }
-    try {
-      if ('wakeLock' in navigator && !wakeLockRef.current) {
-        wakeLockRef.current = await navigator.wakeLock.request('screen');
-      }
-    } catch {
-      wakeLockRef.current = null;
-    }
-    endAtRef.current = Date.now() + startLeft * 1000;
-    lastWholeSecRef.current = Math.ceil(startLeft);
-    beep(660, 0.15);
-    setRunning(true);
   };
 
   const stepSegment = (delta: number) => {
     const nextIdx = segmentIndex + delta;
     if (nextIdx < 0) {
+      const firstSecs = queue[0]?.secs ?? 0;
+      setDone(false);
+      idxRef.current = 0;
+      leftRef.current = firstSecs;
       setSegmentIndex(0);
-      setLeftSecs(queue[0]?.secs ?? 0);
+      setLeftSecs(firstSecs);
       if (running) {
-        endAtRef.current = Date.now() + (queue[0]?.secs ?? 0) * 1000;
+        endAtRef.current = Date.now() + firstSecs * 1000;
+        lastWholeSecRef.current = Math.ceil(firstSecs);
       }
       return;
     }
     if (nextIdx >= queue.length) {
       setRunning(false);
       setDone(true);
+      leftRef.current = 0;
       setLeftSecs(0);
       releaseWakeLock();
       if (running) beep(990, 0.45);
@@ -260,6 +353,8 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     }
     const target = queue[nextIdx];
     setDone(false);
+    idxRef.current = nextIdx;
+    leftRef.current = target.secs;
     setSegmentIndex(nextIdx);
     setLeftSecs(target.secs);
     if (running) {
@@ -311,19 +406,47 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     resetTimerWithQueue(buildTimerQueue(next));
   };
 
+  const handleNumericChange = (
+    field: NumericProtocolField,
+    raw: string,
+    lo: number,
+    hi: number,
+  ) => {
+    setNumDrafts((prev) => ({ ...prev, [field]: raw }));
+    if (raw.trim() === '') return;
+    const n = parseInt(raw, 10);
+    if (Number.isFinite(n) && n >= lo && n <= hi) {
+      updateCustomField({ [field]: n });
+    }
+  };
+
+  const handleNumericBlur = (
+    field: NumericProtocolField,
+    lo: number,
+    hi: number,
+    fallback: number,
+  ) => {
+    const clamped = clampNum(numDrafts[field], lo, hi, fallback);
+    setNumDrafts((prev) => ({ ...prev, [field]: String(clamped) }));
+    const currentVal = field === 'prePassive' ? (protocol.prePassive ?? 60) : protocol[field];
+    if (clamped !== currentVal) {
+      updateCustomField({ [field]: clamped });
+    }
+  };
+
   const handleLogTimer = () => {
-    const mins = Math.max(1, Math.round(elapsedSecs / 60));
+    const mins = Math.max(1, Math.round(workSecs / 60));
     const line =
       protocol.mode === 'strength'
         ? `Building Strength: ${protocol.rounds} rounds · ${protocol.active}s Active / Engage · ${protocol.passive}s Passive / Release${protocol.poses.length ? ` · ${protocol.poses.join(', ')}` : ''}`
-        : `Increasing Range of Motion: ${protocol.rounds} cycles · ${protocol.prePassive || 60}s Stretch · ${protocol.active}s Engage · ${protocol.passive}s Stretch${protocol.poses.length ? ` · ${protocol.poses.join(', ')}` : ''}`;
+        : `Increasing Range of Motion: ${protocol.rounds} cycles · ${protocol.prePassive ?? 60}s Stretch · ${protocol.active}s Engage · ${protocol.passive}s Stretch${protocol.poses.length ? ` · ${protocol.poses.join(', ')}` : ''}`;
     onLogTimerSession({ minutes: mins, poses: protocol.poses, summaryLine: line });
   };
 
   const protocolSummary =
     protocol.mode === 'strength'
       ? `${protocol.active}s Active / Engage · ${protocol.passive}s Rest · ${protocol.rounds} rounds`
-      : `${protocol.prePassive || 60}s Stretch → ${protocol.active}s Engage → ${protocol.passive}s Stretch · ${protocol.rounds} cycles`;
+      : `${protocol.prePassive ?? 60}s Stretch → ${protocol.active}s Engage → ${protocol.passive}s Stretch · ${protocol.rounds} cycles`;
 
   // Pose Goals
   const activeGoals = goals.filter((g) => g.status === 'Active');
@@ -463,12 +586,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                           type="number"
                           min={1}
                           max={30}
-                          value={protocol.rounds}
+                          value={numDrafts.rounds}
                           onChange={(e) =>
-                            updateCustomField({
-                              rounds: clampNum(e.target.value, 1, 30, 4),
-                            })
+                            handleNumericChange('rounds', e.target.value, 1, 30)
                           }
+                          onBlur={() => handleNumericBlur('rounds', 1, 30, 4)}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                         />
                       </label>
@@ -480,12 +602,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                           type="number"
                           min={0}
                           max={60}
-                          value={protocol.prep}
+                          value={numDrafts.prep}
                           onChange={(e) =>
-                            updateCustomField({
-                              prep: clampNum(e.target.value, 0, 60, 10),
-                            })
+                            handleNumericChange('prep', e.target.value, 0, 60)
                           }
+                          onBlur={() => handleNumericBlur('prep', 0, 60, 10)}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                         />
                       </label>
@@ -498,12 +619,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                             type="number"
                             min={0}
                             max={600}
-                            value={protocol.prePassive ?? 60}
+                            value={numDrafts.prePassive}
                             onChange={(e) =>
-                              updateCustomField({
-                                prePassive: clampNum(e.target.value, 0, 600, 60),
-                              })
+                              handleNumericChange('prePassive', e.target.value, 0, 600)
                             }
+                            onBlur={() => handleNumericBlur('prePassive', 0, 600, 60)}
                             className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                           />
                         </label>
@@ -516,12 +636,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                           type="number"
                           min={5}
                           max={300}
-                          value={protocol.active}
+                          value={numDrafts.active}
                           onChange={(e) =>
-                            updateCustomField({
-                              active: clampNum(e.target.value, 5, 300, 30),
-                            })
+                            handleNumericChange('active', e.target.value, 5, 300)
                           }
+                          onBlur={() => handleNumericBlur('active', 5, 300, 30)}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                         />
                       </label>
@@ -533,12 +652,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                           type="number"
                           min={0}
                           max={600}
-                          value={protocol.passive}
+                          value={numDrafts.passive}
                           onChange={(e) =>
-                            updateCustomField({
-                              passive: clampNum(e.target.value, 0, 600, 60),
-                            })
+                            handleNumericChange('passive', e.target.value, 0, 600)
                           }
+                          onBlur={() => handleNumericBlur('passive', 0, 600, 60)}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                         />
                       </label>
@@ -551,15 +669,18 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                         <input
                           type="text"
                           placeholder="e.g. Pigeon, Pancake, Low Lunge"
-                          value={protocol.poses.join(', ')}
-                          onChange={(e) =>
+                          value={posesText}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setPosesText(raw);
                             updateCustomField({
-                              poses: e.target.value
+                              poses: raw
                                 .split(',')
                                 .map((s) => s.trim())
                                 .filter(Boolean),
-                            })
-                          }
+                            });
+                          }}
+                          onBlur={() => setPosesText(protocol.poses.join(', '))}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white placeholder:text-white/40"
                         />
                       </label>
@@ -582,6 +703,15 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
               )}
             </AnimatePresence>
 
+            {/* Screen-reader phase announcement (separate from per-second countdown) */}
+            <div className="sr-only" aria-live="polite" aria-atomic="true">
+              {done
+                ? 'Session Complete'
+                : running && curSeg
+                  ? `${curSeg.label}${curSeg.pose ? `, ${curSeg.pose}` : ''}`
+                  : ''}
+            </div>
+
             {/* Giant Countdown Hero */}
             <div
               onClick={startOrPause}
@@ -595,7 +725,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
               }}
               aria-label={running ? 'Pause timer' : 'Start timer'}
               className="py-6 sm:py-8 text-center select-none cursor-pointer"
-              aria-live="polite"
+              aria-live="off"
             >
               <div className="text-sm sm:text-base font-bold uppercase tracking-[0.16em] text-white/90 mb-2">
                 {done
@@ -786,7 +916,6 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        disabled={busy}
                         onClick={() => onStepUpGoal(g)}
                         className="min-h-[36px] px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:border-zinc-500 text-xs font-bold text-zinc-900 dark:text-zinc-100 cursor-pointer"
                       >
@@ -805,7 +934,6 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                       ) : (
                         <button
                           type="button"
-                          disabled={busy}
                           onClick={() => {
                             setArmedDeleteId(null);
                             onDeleteGoal(g.id);
@@ -889,8 +1017,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
             </div>
             <button
               type="submit"
-              disabled={busy}
-              className="w-full min-h-[42px] py-2 px-4 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[42px] py-2 px-4 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-bold cursor-pointer"
             >
               Add goal
             </button>

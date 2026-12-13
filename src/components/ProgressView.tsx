@@ -234,7 +234,14 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
             </p>
           )}
 
-          <div className="h-2.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
+          <div
+            className="h-2.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden"
+            role="progressbar"
+            aria-label={`${questRecord.name} Quest progress`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(q.frac * 100)}
+          >
             <div
               className="h-full bg-zinc-900 dark:bg-zinc-100 rounded-full"
               style={{ width: `${Math.round(q.frac * 100)}%` }}
@@ -330,9 +337,9 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {game.badges.map((b) => (
+            {game.badges.map((b, idx) => (
               <div
-                key={b.key}
+                key={`${b.key}-${idx}`}
                 title={b.desc}
                 className={`p-4 rounded-2xl border text-center space-y-2 transition-colors ${
                   b.date
@@ -354,8 +361,13 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
                   {b.name}
                 </div>
                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-tight">
-                  {b.date ? formatShortDate(b.date) : b.desc}
+                  {b.desc}
                 </div>
+                {b.date && (
+                  <div className="text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">
+                    Earned {formatShortDate(b.date)}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -423,7 +435,9 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenLog(t)}
+              onClick={() =>
+                onChangeCalMonth(new Date(now.getFullYear(), now.getMonth(), 1))
+              }
               className="min-h-[36px] px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:border-zinc-500 cursor-pointer"
             >
               Today
@@ -592,10 +606,13 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
                       : c === 1
                         ? 'bg-zinc-300 dark:bg-zinc-700'
                         : 'bg-zinc-100 dark:bg-zinc-800';
+                const cellLabel = `Week of ${formatShortDate(wkDate)}: ${c} session${c === 1 ? '' : 's'}`;
                 return (
                   <div
                     key={wkDate}
-                    title={`Week of ${formatShortDate(wkDate)}: ${c} session${c === 1 ? '' : 's'}`}
+                    role="img"
+                    aria-label={cellLabel}
+                    title={cellLabel}
                     className={`aspect-square rounded ${cls} ${
                       i === 0
                         ? 'ring-2 ring-zinc-600 dark:ring-zinc-300 ring-offset-1 ring-offset-white dark:ring-offset-zinc-900'

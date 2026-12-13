@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { dateKey } from '../engine';
 
 // Full practice session: counts down from 1 hour 15 minutes and logs the
 // session when it reaches zero. The end time is saved on the device, so the
@@ -41,17 +42,19 @@ function clock(secs: number): string {
 }
 
 interface SessionTimerProps {
-  onComplete: (minutes: number) => void;
+  onComplete: (minutes: number, completedDate?: string) => void;
 }
 
 export const SessionTimer: React.FC<SessionTimerProps> = ({ onComplete }) => {
-  const initial = loadSaved();
-  const [endAt, setEndAt] = useState<number | null>(initial?.endAt ?? null);
-  const [left, setLeft] = useState<number>(() => {
-    if (!initial) return SESSION_SECS;
-    if (initial.endAt) return Math.max(0, (initial.endAt - Date.now()) / 1000);
-    return initial.left;
+  const [session, setSession] = useState<{ endAt: number | null; left: number }>(() => {
+    const initial = loadSaved();
+    if (!initial) return { endAt: null, left: SESSION_SECS };
+    if (initial.endAt) {
+      return { endAt: initial.endAt, left: Math.max(0, (initial.endAt - Date.now()) / 1000) };
+    }
+    return { endAt: null, left: initial.left };
   });
+  const { endAt, left } = session;
   const started = endAt !== null || left < SESSION_SECS;
   const running = endAt !== null;
 
@@ -59,6 +62,9 @@ export const SessionTimer: React.FC<SessionTimerProps> = ({ onComplete }) => {
   const wakeRef = useRef<WakeLockSentinel | null>(null);
   const lastChimeRef = useRef<number>(Math.floor((SESSION_SECS - left) / CHIME_EVERY_SECS));
   const completedRef = useRef(false);
+  const completedTimerRef = useRef<number | null>(null);
+  const startingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const tone = useCallback((freq: number, at: number, dur: number, vol = 0.22) => {
     const ctx = audioRef.current;
@@ -92,7 +98,7 @@ export const SessionTimer: React.FC<SessionTimerProps> = ({ onComplete }) => {
     tone(523, 0.9, 2.4);
   };
 
-  const ensureAudio = async () => {
+  const ensureAudio = useCallback(async () => {
     try {
       if (!audioRef.current) {
         const Ctx =
@@ -104,49 +110,71 @@ export const SessionTimer: React.FC<SessionTimerProps> = ({ onComplete }) => {
     } catch {
       audioRef.current = null;
     }
-  };
+  }, []);
 
-  const holdScreen = async () => {
+  const holdScreen = useCallback(async () => {
     try {
-      if ('wakeLock' in navigator && !wakeRef.current) {
-        wakeRef.current = await navigator.wakeLock.request('screen');
+      if ('wakeLock' in navigator && (!wakeRef.current || wakeRef.current.released)) {
+        const sentinel = await navigator.wakeLock.request('screen');
+        if (!mountedRef.current) {
+          sentinel.release().catch(() => {});
+          return;
+        }
+        sentinel.addEventListener('release', () => {
+          if (wakeRef.current === sentinel) wakeRef.current = null;
+        });
+        wakeRef.current = sentinel;
       }
     } catch {
       wakeRef.current = null;
     }
-  };
+  }, []);
 
-  const releaseScreen = () => {
+  const releaseScreen = useCallback(() => {
     wakeRef.current?.release().catch(() => {});
     wakeRef.current = null;
-  };
+  }, []);
 
-  const finish = useCallback(() => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (completedTimerRef.current) window.clearTimeout(completedTimerRef.current);
+      releaseScreen();
+      audioRef.current?.close().catch(() => {});
+      audioRef.current = null;
+    };
+  }, [releaseScreen]);
+
+  const finish = useCallback((finishedEndAt: number) => {
     if (completedRef.current) return;
     completedRef.current = true;
-    setEndAt(null);
-    setLeft(SESSION_SECS);
+    setSession({ endAt: null, left: SESSION_SECS });
     save(null);
     releaseScreen();
     endSound();
-    onComplete(Math.round(SESSION_SECS / 60));
+    const completedDate = dateKey(new Date(finishedEndAt));
+    onComplete(Math.round(SESSION_SECS / 60), completedDate);
     lastChimeRef.current = 0;
-    window.setTimeout(() => {
+    if (completedTimerRef.current) window.clearTimeout(completedTimerRef.current);
+    completedTimerRef.current = window.setTimeout(() => {
       completedRef.current = false;
     }, 1000);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onComplete]);
+  }, [onComplete, releaseScreen]);
 
-  // Tick while running; also catch up after the phone wakes.
+  // Tick while running; also catch up after the phone wakes or remounts.
   useEffect(() => {
     if (endAt === null) return;
+    ensureAudio();
+    holdScreen();
     const tick = () => {
       const remaining = (endAt - Date.now()) / 1000;
       if (remaining <= 0) {
-        finish();
+        finish(endAt);
         return;
       }
-      setLeft(remaining);
+      setSession((prev) => (prev.endAt === endAt ? { endAt, left: remaining } : prev));
       const mark = Math.floor((SESSION_SECS - remaining) / CHIME_EVERY_SECS);
       if (mark > lastChimeRef.current) {
         lastChimeRef.current = mark;
@@ -158,6 +186,7 @@ export const SessionTimer: React.FC<SessionTimerProps> = ({ onComplete }) => {
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         tick();
+        ensureAudio();
         holdScreen();
       }
     };
@@ -167,28 +196,33 @@ export const SessionTimer: React.FC<SessionTimerProps> = ({ onComplete }) => {
       document.removeEventListener('visibilitychange', onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [endAt, finish]);
+  }, [endAt, finish, ensureAudio, holdScreen]);
 
   const start = async () => {
-    await ensureAudio();
-    await holdScreen();
-    const next = Date.now() + left * 1000;
-    setEndAt(next);
-    save({ endAt: next, left });
-    startSound();
+    if (startingRef.current || running) return;
+    startingRef.current = true;
+    try {
+      await ensureAudio();
+      await holdScreen();
+      if (!mountedRef.current) return;
+      const next = Date.now() + left * 1000;
+      setSession({ endAt: next, left });
+      save({ endAt: next, left });
+      startSound();
+    } finally {
+      startingRef.current = false;
+    }
   };
 
   const pause = () => {
     const remaining = endAt ? Math.max(0, (endAt - Date.now()) / 1000) : left;
-    setEndAt(null);
-    setLeft(remaining);
+    setSession({ endAt: null, left: remaining });
     save({ endAt: null, left: remaining });
     releaseScreen();
   };
 
   const reset = () => {
-    setEndAt(null);
-    setLeft(SESSION_SECS);
+    setSession({ endAt: null, left: SESSION_SECS });
     save(null);
     releaseScreen();
     lastChimeRef.current = 0;

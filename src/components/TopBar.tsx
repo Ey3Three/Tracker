@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, CalendarDays, Check, Plus, Sun, Timer } from 'lucide-react';
 import { AppView } from '../types';
@@ -27,6 +27,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   practicedToday,
   onOpenTodayLog,
 }) => {
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
   const handleKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
     e.preventDefault();
@@ -35,11 +37,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         ? (idx + 1) % NAV_ITEMS.length
         : (idx + NAV_ITEMS.length - 1) % NAV_ITEMS.length;
     onChangeView(NAV_ITEMS[nextIdx].id);
+    tabRefs.current[nextIdx]?.focus();
   };
 
   return (
     <>
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800">
+      <header className="sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)] bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
           <a
             href="#today"
@@ -62,6 +65,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
                   role="tab"
                   type="button"
                   id={`tab-${item.id}`}
@@ -118,7 +124,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       <nav
         role="tablist"
         aria-label="Mobile views"
-        className="sm:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-4 items-center pb-[env(safe-area-inset-bottom,0px)]"
+        className="sm:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(3.5rem+env(safe-area-inset-bottom,0px))] bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-4 items-center pb-[env(safe-area-inset-bottom,0px)]"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;

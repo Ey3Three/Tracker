@@ -36,6 +36,7 @@ export interface PoseGoal {
   focus: string;
   started: string;
   lastStepUp: string | null;
+  stepUpDates?: string[];
 }
 
 export type QuestStatus = 'Upcoming' | 'Active' | 'Complete' | 'Missed';

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Calendar,
@@ -27,7 +27,6 @@ interface LogPracticeModalProps {
   draft: PracticeLog;
   editingExisting: boolean;
   goals: PoseGoal[];
-  busy: boolean;
   onClose: () => void;
   onSelectDate: (date: string) => void;
   onChangeDraft: (updater: (prev: PracticeLog) => PracticeLog) => void;
@@ -43,7 +42,6 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
   draft,
   editingExisting,
   goals,
-  busy,
   onClose,
   onSelectDate,
   onChangeDraft,
@@ -52,6 +50,42 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
 }) => {
   const [section, setSection] = useState<LogSection>('session');
   const [deleteArmed, setDeleteArmed] = useState(false);
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setDeleteArmed(false);
+      setSection('session');
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setDeleteArmed(false);
+  }, [draft.date]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  const openDatePicker = () => {
+    const input = dateInputRef.current;
+    if (!input) return;
+    try {
+      if (typeof input.showPicker === 'function') {
+        input.showPicker();
+        return;
+      }
+    } catch {
+      // fall through to focus/click
+    }
+    input.focus();
+    input.click();
+  };
 
   const t = todayKey();
   const activeGoals = goals.filter((g) => g.status === 'Active');
@@ -153,7 +187,6 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
                     ) : (
                       <button
                         type="button"
-                        disabled={busy}
                         onClick={() => {
                           setDeleteArmed(false);
                           onDelete(draft.date);
@@ -185,10 +218,18 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <label className="relative px-3 py-1 text-xs font-bold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-                    <Calendar className="w-3.5 h-3.5 text-zinc-500" />
-                    <span>{dateLabel}</span>
+                  <div className="relative inline-flex items-center">
+                    <button
+                      type="button"
+                      onClick={openDatePicker}
+                      aria-label="Pick specific date"
+                      className="px-3 py-1 text-xs font-bold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap rounded-lg hover:bg-white dark:hover:bg-zinc-800"
+                    >
+                      <Calendar className="w-3.5 h-3.5 text-zinc-500" />
+                      <span>{dateLabel}</span>
+                    </button>
                     <input
+                      ref={dateInputRef}
                       type="date"
                       max={t}
                       value={draft.date}
@@ -198,10 +239,11 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
                           onSelectDate(e.target.value);
                         }
                       }}
+                      tabIndex={-1}
+                      aria-hidden="true"
                       className="sr-only"
-                      aria-label="Pick specific date"
                     />
-                  </label>
+                  </div>
                   <button
                     type="button"
                     disabled={draft.date >= t}
@@ -471,17 +513,22 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
                                           type="button"
                                           aria-pressed={active}
                                           onClick={() =>
-                                            onChangeDraft((prev) => ({
-                                              ...prev,
-                                              goals: {
-                                                ...prev.goals,
-                                                [pose]: {
-                                                  ...rating,
-                                                  ability:
-                                                    rating.ability === n ? null : n,
+                                            onChangeDraft((prev) => {
+                                              const cur = prev.goals[pose] || {
+                                                ability: null,
+                                                restriction: '',
+                                              };
+                                              return {
+                                                ...prev,
+                                                goals: {
+                                                  ...prev.goals,
+                                                  [pose]: {
+                                                    ...cur,
+                                                    ability: cur.ability === n ? null : n,
+                                                  },
                                                 },
-                                              },
-                                            }))
+                                              };
+                                            })
                                           }
                                           className={`min-h-[30px] min-w-[30px] rounded-md text-xs font-bold num cursor-pointer ${
                                             active
@@ -500,18 +547,25 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
                                   placeholder="Where is the restriction?"
                                   aria-label={`${pose} restriction`}
                                   value={rating.restriction}
-                                  onChange={(e) =>
-                                    onChangeDraft((prev) => ({
-                                      ...prev,
-                                      goals: {
-                                        ...prev.goals,
-                                        [pose]: {
-                                          ...rating,
-                                          restriction: e.target.value,
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    onChangeDraft((prev) => {
+                                      const cur = prev.goals[pose] || {
+                                        ability: null,
+                                        restriction: '',
+                                      };
+                                      return {
+                                        ...prev,
+                                        goals: {
+                                          ...prev.goals,
+                                          [pose]: {
+                                            ...cur,
+                                            restriction: val,
+                                          },
                                         },
-                                      },
-                                    }))
-                                  }
+                                      };
+                                    });
+                                  }}
                                   className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100"
                                 />
                               </div>
@@ -672,6 +726,7 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
 
                           <textarea
                             rows={2}
+                            aria-label="Pain notes"
                             placeholder="What triggered it, what helped"
                             value={draft.painNotes}
                             onChange={(e) =>
@@ -756,18 +811,13 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={busy}
                 onClick={() => {
                   setDeleteArmed(false);
                   onSave();
                 }}
-                className="min-h-[42px] flex-1 sm:flex-none sm:min-w-[200px] px-6 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-extrabold hover:opacity-90 cursor-pointer disabled:opacity-50"
+                className="min-h-[42px] flex-1 sm:flex-none sm:min-w-[200px] px-6 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-extrabold hover:opacity-90 cursor-pointer"
               >
-                {busy
-                  ? 'Saving…'
-                  : editingExisting
-                    ? 'Update practice'
-                    : 'Save practice'}
+                {editingExisting ? 'Update practice' : 'Save practice'}
               </button>
             </div>
           </motion.div>

@@ -15,6 +15,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -25,5 +26,6 @@ jobs:
       - name: Sync the gist with Notion
         run: npm run notion:sync
         env:
+          TZ: America/New_York
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
