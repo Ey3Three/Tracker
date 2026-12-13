@@ -13,11 +13,14 @@ import {
 } from 'lucide-react';
 import { TIMER_PROTOCOLS } from '../constants';
 import { buildTimerQueue, formatShortDate, formatTimerClock } from '../engine';
+import { SessionTimerController } from '../hooks/useSessionTimer';
 import { PoseGoal, PracticeLog, TimerMode, TimerProtocol } from '../types';
+import { SessionTimer } from './SessionTimer';
 
 const TIMER_STORAGE_KEY = 'yogaJourney.timerProtocol.v3';
 
 interface PracticeViewProps {
+  sessionTimer: SessionTimerController;
   logs: Map<string, PracticeLog>;
   goals: PoseGoal[];
   onLogTimerSession: (params: {
@@ -67,6 +70,7 @@ function draftsFromProtocol(p: TimerProtocol): Record<NumericProtocolField, stri
 }
 
 export const PracticeView: React.FC<PracticeViewProps> = ({
+  sessionTimer,
   logs,
   goals,
   onLogTimerSession,
@@ -471,7 +475,9 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-[1.05fr_0.95fr] gap-6 items-start pb-24 sm:pb-12">
+    <>
+      <SessionTimer timer={sessionTimer} />
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-[1.05fr_0.95fr] gap-6 items-start pb-24 sm:pb-12">
       {/* Left Column: Clean 2-Setting Switcher + Full-Bleed Color-Coded Timer Stage */}
       <div className="space-y-3.5 max-w-md w-full mx-auto lg:max-w-none">
         {/* Clean Two-Setting Selector */}
@@ -1024,7 +1030,8 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
           </form>
         </details>
       </section>
-    </div>
+      </div>
+    </>
   );
 };
 
