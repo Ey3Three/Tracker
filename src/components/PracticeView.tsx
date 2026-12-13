@@ -20,7 +20,6 @@ const TIMER_STORAGE_KEY = 'yogaJourney.timerProtocol.v3';
 interface PracticeViewProps {
   logs: Map<string, PracticeLog>;
   goals: PoseGoal[];
-  busy: boolean;
   onLogTimerSession: (params: {
     minutes: number;
     poses: string[];
@@ -55,10 +54,21 @@ function loadSavedProtocol(): TimerProtocol {
   return { ...TIMER_PROTOCOLS.strength, poses: [] };
 }
 
+type NumericProtocolField = 'rounds' | 'prep' | 'prePassive' | 'active' | 'passive';
+
+function draftsFromProtocol(p: TimerProtocol): Record<NumericProtocolField, string> {
+  return {
+    rounds: String(p.rounds),
+    prep: String(p.prep),
+    prePassive: String(p.prePassive ?? 60),
+    active: String(p.active),
+    passive: String(p.passive),
+  };
+}
+
 export const PracticeView: React.FC<PracticeViewProps> = ({
   logs,
   goals,
-  busy,
   onLogTimerSession,
   onStepUpGoal,
   onAddGoal,
@@ -66,6 +76,9 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   onToast,
 }) => {
   const [protocol, setProtocol] = useState<TimerProtocol>(() => loadSavedProtocol());
+  const [numDrafts, setNumDrafts] = useState<Record<NumericProtocolField, string>>(() =>
+    draftsFromProtocol(protocol),
+  );
   const [posesText, setPosesText] = useState(() => protocol.poses.join(', '));
   const [segmentIndex, setSegmentIndex] = useState(0);
   const [running, setRunning] = useState(false);
@@ -170,6 +183,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     const base = TIMER_PROTOCOLS[mode];
     const next: TimerProtocol = { ...base, poses: [...base.poses] };
     saveProtocol(next);
+    setNumDrafts(draftsFromProtocol(next));
     setPosesText(next.poses.join(', '));
     resetTimerWithQueue(buildTimerQueue(next));
   };
@@ -392,8 +406,36 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     resetTimerWithQueue(buildTimerQueue(next));
   };
 
+  const handleNumericChange = (
+    field: NumericProtocolField,
+    raw: string,
+    lo: number,
+    hi: number,
+  ) => {
+    setNumDrafts((prev) => ({ ...prev, [field]: raw }));
+    if (raw.trim() === '') return;
+    const n = parseInt(raw, 10);
+    if (Number.isFinite(n) && n >= lo && n <= hi) {
+      updateCustomField({ [field]: n });
+    }
+  };
+
+  const handleNumericBlur = (
+    field: NumericProtocolField,
+    lo: number,
+    hi: number,
+    fallback: number,
+  ) => {
+    const clamped = clampNum(numDrafts[field], lo, hi, fallback);
+    setNumDrafts((prev) => ({ ...prev, [field]: String(clamped) }));
+    const currentVal = field === 'prePassive' ? (protocol.prePassive ?? 60) : protocol[field];
+    if (clamped !== currentVal) {
+      updateCustomField({ [field]: clamped });
+    }
+  };
+
   const handleLogTimer = () => {
-    const mins = Math.max(1, Math.round(elapsedSecs / 60));
+    const mins = Math.max(1, Math.round(workSecs / 60));
     const line =
       protocol.mode === 'strength'
         ? `Building Strength: ${protocol.rounds} rounds · ${protocol.active}s Active / Engage · ${protocol.passive}s Passive / Release${protocol.poses.length ? ` · ${protocol.poses.join(', ')}` : ''}`
@@ -544,12 +586,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                           type="number"
                           min={1}
                           max={30}
-                          value={protocol.rounds}
+                          value={numDrafts.rounds}
                           onChange={(e) =>
-                            updateCustomField({
-                              rounds: clampNum(e.target.value, 1, 30, 4),
-                            })
+                            handleNumericChange('rounds', e.target.value, 1, 30)
                           }
+                          onBlur={() => handleNumericBlur('rounds', 1, 30, 4)}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                         />
                       </label>
@@ -561,12 +602,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                           type="number"
                           min={0}
                           max={60}
-                          value={protocol.prep}
+                          value={numDrafts.prep}
                           onChange={(e) =>
-                            updateCustomField({
-                              prep: clampNum(e.target.value, 0, 60, 10),
-                            })
+                            handleNumericChange('prep', e.target.value, 0, 60)
                           }
+                          onBlur={() => handleNumericBlur('prep', 0, 60, 10)}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                         />
                       </label>
@@ -579,12 +619,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                             type="number"
                             min={0}
                             max={600}
-                            value={protocol.prePassive ?? 60}
+                            value={numDrafts.prePassive}
                             onChange={(e) =>
-                              updateCustomField({
-                                prePassive: clampNum(e.target.value, 0, 600, 60),
-                              })
+                              handleNumericChange('prePassive', e.target.value, 0, 600)
                             }
+                            onBlur={() => handleNumericBlur('prePassive', 0, 600, 60)}
                             className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                           />
                         </label>
@@ -597,12 +636,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                           type="number"
                           min={5}
                           max={300}
-                          value={protocol.active}
+                          value={numDrafts.active}
                           onChange={(e) =>
-                            updateCustomField({
-                              active: clampNum(e.target.value, 5, 300, 30),
-                            })
+                            handleNumericChange('active', e.target.value, 5, 300)
                           }
+                          onBlur={() => handleNumericBlur('active', 5, 300, 30)}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                         />
                       </label>
@@ -614,12 +652,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                           type="number"
                           min={0}
                           max={600}
-                          value={protocol.passive}
+                          value={numDrafts.passive}
                           onChange={(e) =>
-                            updateCustomField({
-                              passive: clampNum(e.target.value, 0, 600, 60),
-                            })
+                            handleNumericChange('passive', e.target.value, 0, 600)
                           }
+                          onBlur={() => handleNumericBlur('passive', 0, 600, 60)}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/20 text-white num"
                         />
                       </label>
@@ -879,7 +916,6 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        disabled={busy}
                         onClick={() => onStepUpGoal(g)}
                         className="min-h-[36px] px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:border-zinc-500 text-xs font-bold text-zinc-900 dark:text-zinc-100 cursor-pointer"
                       >
@@ -898,7 +934,6 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                       ) : (
                         <button
                           type="button"
-                          disabled={busy}
                           onClick={() => {
                             setArmedDeleteId(null);
                             onDeleteGoal(g.id);
@@ -982,8 +1017,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
             </div>
             <button
               type="submit"
-              disabled={busy}
-              className="w-full min-h-[42px] py-2 px-4 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[42px] py-2 px-4 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-bold cursor-pointer"
             >
               Add goal
             </button>

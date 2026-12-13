@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { GOAL_MIN } from './constants';
 import {
@@ -602,20 +602,14 @@ function YogaJourneyApp() {
                   displayName={displayName}
                   logs={logs}
                   game={game}
-                  questRecord={
-                    questRecord
-                  }
+                  questRecord={questRecord}
                   isDark={isDark}
                   onToggleTheme={() => setIsDark((d) => !d)}
-                  userUid={settings.token ? 'gist' : null}
-                  authReady={true}
+                  syncConfigured={Boolean(settings.token)}
                   syncState={syncState}
                   syncProblem={syncLabel}
                   hasSyncError={Boolean(syncError)}
-                  localLogsToImport={0}
-                  onSignIn={() => setSyncOpen(true)}
-                  onSignOut={() => {}}
-                  onImportLocal={() => {}}
+                  onOpenSync={() => setSyncOpen(true)}
                   onJumpToBadges={handleJumpToBadges}
                   onOpenLogModal={openLogModal}
                   onUseRestToken={handleUseRestToken}
@@ -623,7 +617,6 @@ function YogaJourneyApp() {
                   tokenOfferDismissed={
                     !!game.offer && skippedTokenWeek === game.offer.w
                   }
-                  busy={false}
                 />
               </motion.div>
             )}
@@ -643,7 +636,6 @@ function YogaJourneyApp() {
                 <PracticeView
                   logs={logs}
                   goals={goals}
-                  busy={false}
                   onLogTimerSession={handleLogTimerSession}
                   onStepUpGoal={handleStepUpGoal}
                   onAddGoal={handleAddGoal}
@@ -703,7 +695,6 @@ function YogaJourneyApp() {
           draft={draft}
           editingExisting={logs.has(draft.date)}
           goals={goals}
-          busy={false}
           onClose={() => setLogModalOpen(false)}
           onSelectDate={selectDate}
           onChangeDraft={(updater) => setDraft(updater)}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_QUEST_SEED } from '../src/constants';
-import { blankLog, computeGame, computeStats, evaluateQuest, extractQuestions } from '../src/engine';
-import { PoseGoal, PracticeLog, QuestRecord } from '../src/types';
+import { DEFAULT_QUEST_SEED, TIMER_PROTOCOLS } from '../src/constants';
+import { blankLog, buildTimerQueue, computeGame, computeStats, evaluateQuest, extractQuestions } from '../src/engine';
+import { PoseGoal, PracticeLog, QuestRecord, TimerProtocol } from '../src/types';
 
 const makeLog = (date: string, patch: Partial<PracticeLog> = {}): PracticeLog => ({
   ...blankLog(date),
@@ -157,5 +157,76 @@ describe('computeGame', () => {
 
     const game = computeGame(logs, [], makeQuest(), new Set(), '2026-12-05');
     expect(game.earned.get('curious')).toBe('2026-12-02');
+  });
+
+  it('keeps the stable tabata badge key while using Strength/ROM wording', () => {
+    const logs = new Map<string, PracticeLog>([
+      ['2026-12-03', makeLog('2026-12-03', { notes: 'Building Strength: 6 rounds · 30s Active / Engage · 60s Passive / Release' })],
+    ]);
+    const game = computeGame(logs, [], makeQuest(), new Set(), '2026-12-05');
+    const badge = game.badges.find((b) => b.key === 'tabata');
+    expect(badge?.date).toBe('2026-12-03');
+    expect(badge?.name).not.toMatch(/tabata/i);
+    expect(badge?.desc).toMatch(/Strength|Range of Motion/i);
+  });
+});
+
+describe('buildTimerQueue', () => {
+  it('builds a Building Strength queue with prep, active, passive segments and cycling poses', () => {
+    const protocol: TimerProtocol = {
+      ...TIMER_PROTOCOLS.strength,
+      rounds: 3,
+      prep: 10,
+      prePassive: 0,
+      active: 30,
+      passive: 60,
+      poses: ['Crow Pose', 'L-Sit'],
+    };
+
+    const q = buildTimerQueue(protocol);
+    expect(q).toHaveLength(7); // 1 prep + 3 * (active + passive)
+    expect(q[0]).toEqual({ index: 1, kind: 'prep', label: 'Get ready', secs: 10, round: 0 });
+    expect(q[1]).toEqual({ index: 2, kind: 'active', label: 'Active / Engage', secs: 30, round: 1, pose: 'Crow Pose' });
+    expect(q[2]).toEqual({ index: 3, kind: 'passive', label: 'Passive / Release', secs: 60, round: 1, pose: 'Crow Pose' });
+    expect(q[3]).toEqual({ index: 4, kind: 'active', label: 'Active / Engage', secs: 30, round: 2, pose: 'L-Sit' });
+    expect(q[5]).toEqual({ index: 6, kind: 'active', label: 'Active / Engage', secs: 30, round: 3, pose: 'Crow Pose' });
+    expect(q.map((s) => s.index)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('builds an Increasing Range of Motion queue with prePassive, active, and passive per cycle', () => {
+    const protocol: TimerProtocol = {
+      ...TIMER_PROTOCOLS.rom,
+      rounds: 2,
+      prep: 5,
+      prePassive: 60,
+      active: 30,
+      passive: 60,
+      poses: ['Pigeon'],
+    };
+
+    const q = buildTimerQueue(protocol);
+    expect(q).toHaveLength(7); // 1 prep + 2 * 3
+    expect(q.map((s) => s.kind)).toEqual(['prep', 'passive', 'active', 'passive', 'passive', 'active', 'passive']);
+    expect(q[1]).toMatchObject({ kind: 'passive', secs: 60, round: 1, pose: 'Pigeon' });
+    expect(q[2]).toMatchObject({ kind: 'active', secs: 30, round: 1, pose: 'Pigeon' });
+    expect(q[3]).toMatchObject({ kind: 'passive', secs: 60, round: 1, pose: 'Pigeon' });
+  });
+
+  it('omits zero-duration prep, prePassive, and passive segments', () => {
+    const protocol: TimerProtocol = {
+      ...TIMER_PROTOCOLS.strength,
+      rounds: 2,
+      prep: 0,
+      prePassive: 0,
+      active: 20,
+      passive: 0,
+      poses: [],
+    };
+
+    const q = buildTimerQueue(protocol);
+    expect(q).toEqual([
+      { index: 1, kind: 'active', label: 'Active / Engage', secs: 20, round: 1, pose: undefined },
+      { index: 2, kind: 'active', label: 'Active / Engage', secs: 20, round: 2, pose: undefined },
+    ]);
   });
 });

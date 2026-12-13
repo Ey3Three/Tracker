@@ -323,9 +323,9 @@ export function buildBadgeList(
     {
       key: 'tabata',
       icon: '⏱️',
-      name: 'Tabata Tested',
+      name: 'Interval Tested',
       cat: 'Practice',
-      desc: 'Logged a Tabata round from the timer',
+      desc: 'Logged a Building Strength or Range of Motion timer session',
     },
     {
       key: 'step-up',

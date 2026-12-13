@@ -9,17 +9,19 @@
 //  3. Works out XP, level, rest tokens, quest progress and badges with the app's own engine and writes
 //     them to the Stats row, the quest and the Badges database.
 //  4. Merges the result back into the gist (keeping anything the app saved meanwhile).
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { computeGame, parseDate, todayKey } from '../src/engine';
 import { findGist, readGist, writeGist } from '../src/sync/gist';
 import { emptyWorkspace, later, mergeWorkspaces, StoredGoal, StoredLog, Workspace } from '../src/sync/model';
 import { GoalRating, GoalStatus, MoodKey, PoseGoal, PracticeLog, QuestRecord } from '../src/types';
 
-const LOGS_DS = '64535ba1-2538-48c7-a720-e2d9ffd814e9';
-const GOALS_DS = '9c80a666-4208-4707-871c-8c7567c7aa3e';
-const STATS_DS = 'b1a5bcd1-d3ba-4293-bab8-ad75759dddd1';
-const QUESTS_DS = '41bda0eb-6b0e-815f-9c3c-000b786836b6';
-const BADGES_DS = '41bda0eb-6b0e-81e2-94a2-000b75beda43';
-const STATS_PAGE = '3e6da0eb6b0e8185ad1fff27301f49f4';
+const LOGS_DS = process.env.NOTION_LOGS_DS || '64535ba1-2538-48c7-a720-e2d9ffd814e9';
+const GOALS_DS = process.env.NOTION_GOALS_DS || '9c80a666-4208-4707-871c-8c7567c7aa3e';
+const STATS_DS = process.env.NOTION_STATS_DS || 'b1a5bcd1-d3ba-4293-bab8-ad75759dddd1';
+const QUESTS_DS = process.env.NOTION_QUESTS_DS || '41bda0eb-6b0e-815f-9c3c-000b786836b6';
+const BADGES_DS = process.env.NOTION_BADGES_DS || '41bda0eb-6b0e-81e2-94a2-000b75beda43';
+const STATS_PAGE = process.env.NOTION_STATS_PAGE || '3e6da0eb6b0e8185ad1fff27301f49f4';
 
 const NOTION_VERSION = '2025-09-03';
 const DRY = process.argv.includes('--dry-run');
@@ -140,7 +142,7 @@ function write(schema: Schema, values: Record<string, any>): Record<string, any>
 }
 
 // ---------- logs ----------
-function parseRatings(s: string): Record<string, GoalRating> {
+export function parseRatings(s: string): Record<string, GoalRating> {
   const out: Record<string, GoalRating> = {};
   String(s || '').split(/\s*;\s*/).forEach((part) => {
     const m = part.trim().match(/^(.+?)\s+([1-5])\/5(?:\s*\(restriction:\s*(.*)\))?$/i);
@@ -148,7 +150,7 @@ function parseRatings(s: string): Record<string, GoalRating> {
   });
   return out;
 }
-function formatRatings(g: Record<string, GoalRating>): string {
+export function formatRatings(g: Record<string, GoalRating>): string {
   return Object.entries(g || {})
     .filter(([, v]) => v && v.ability)
     .map(([pose, v]) => {
@@ -158,7 +160,7 @@ function formatRatings(g: Record<string, GoalRating>): string {
     .join('; ');
 }
 
-function logFromPage(p: any): StoredLog | null {
+export function logFromPage(p: any): StoredLog | null {
   const date = read(p, 'Date');
   if (!date) return null;
   const rawIntensity = read(p, 'Intensity');
@@ -183,7 +185,7 @@ function logFromPage(p: any): StoredLog | null {
     updatedAt: p.last_edited_time,
   };
 }
-function logValues(l: PracticeLog): Record<string, any> {
+export function logValues(l: PracticeLog): Record<string, any> {
   const d = parseDate(l.date);
   return {
     Session: `${d.getMonth() + 1}/${d.getDate()}`,
@@ -207,7 +209,7 @@ function logValues(l: PracticeLog): Record<string, any> {
 }
 
 // ---------- goals ----------
-function goalFromPage(p: any): StoredGoal {
+export function goalFromPage(p: any): StoredGoal {
   const pose = read(p, 'Pose') || 'Untitled pose';
   const steps = String(read(p, 'Ladder') || '').split(/\s*(?:→|->)\s*/).map((s) => s.trim()).filter(Boolean);
   const rawStatus = read(p, 'Status');
@@ -225,7 +227,7 @@ function goalFromPage(p: any): StoredGoal {
     updatedAt: p.last_edited_time,
   };
 }
-const goalValues = (g: PoseGoal) => ({
+export const goalValues = (g: PoseGoal) => ({
   Pose: g.pose,
   Ladder: g.steps.join(' → '),
   'Current Step': g.step,
@@ -272,6 +274,14 @@ async function main() {
     logPages.map(logFromPage).forEach((l) => {
       if (!l) return;
       const cur = notionLogs.get(l.date);
+      if (cur) {
+        const keepNew = later(l.updatedAt, cur.updatedAt);
+        const kept = keepNew ? l : cur;
+        const skipped = keepNew ? cur : l;
+        console.warn(
+          `Warning: duplicate Notion practice log pages for Date ${l.date} — keeping ${kept.pageId} (${kept.updatedAt}) and ignoring ${skipped.pageId} (${skipped.updatedAt}).`,
+        );
+      }
       if (!cur || later(l.updatedAt, cur.updatedAt)) notionLogs.set(l.date, l);
     });
     const dates = new Set([...notionLogs.keys(), ...Object.keys(ws.logs), ...Object.keys(ws.deletedLogs)]);
@@ -475,7 +485,14 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+const isMain =
+  typeof process !== 'undefined' &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

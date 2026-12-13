@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { RefreshCw, X } from 'lucide-react';
 import { findStudyToken, SyncSettings } from '../sync/device';

@@ -29,12 +29,24 @@ async function gh(token: string, path: string, init: RequestInit = {}) {
   return res.json();
 }
 
+const GIST_PAGE_SIZE = 100;
+const MAX_GIST_PAGES = 50;
+
+interface GistSummary {
+  id: string;
+  files?: Record<string, unknown>;
+}
+
 export async function findGist(token: string): Promise<string | undefined> {
-  for (let page = 1; page <= 10; page++) {
-    const gists = (await gh(token, `/gists?per_page=100&page=${page}`)) as any[] | null;
+  for (let page = 1; page <= MAX_GIST_PAGES; page++) {
+    const gists = (await gh(
+      token,
+      `/gists?per_page=${GIST_PAGE_SIZE}&page=${page}`,
+    )) as GistSummary[] | null;
     if (!gists?.length) return undefined;
-    const hit = gists.find((g) => g.files?.[GIST_FILE]);
+    const hit = gists.find((g) => Boolean(g.files?.[GIST_FILE]));
     if (hit) return hit.id;
+    if (gists.length < GIST_PAGE_SIZE) return undefined;
   }
   return undefined;
 }

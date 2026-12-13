@@ -361,8 +361,13 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
                   {b.name}
                 </div>
                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-tight">
-                  {b.date ? formatShortDate(b.date) : b.desc}
+                  {b.desc}
                 </div>
+                {b.date && (
+                  <div className="text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">
+                    Earned {formatShortDate(b.date)}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -601,10 +606,13 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
                       : c === 1
                         ? 'bg-zinc-300 dark:bg-zinc-700'
                         : 'bg-zinc-100 dark:bg-zinc-800';
+                const cellLabel = `Week of ${formatShortDate(wkDate)}: ${c} session${c === 1 ? '' : 's'}`;
                 return (
                   <div
                     key={wkDate}
-                    title={`Week of ${formatShortDate(wkDate)}: ${c} session${c === 1 ? '' : 's'}`}
+                    role="img"
+                    aria-label={cellLabel}
+                    title={cellLabel}
                     className={`aspect-square rounded ${cls} ${
                       i === 0
                         ? 'ring-2 ring-zinc-600 dark:ring-zinc-300 ring-offset-1 ring-offset-white dark:ring-offset-zinc-900'

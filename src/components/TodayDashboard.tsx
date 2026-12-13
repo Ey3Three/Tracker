@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { DEFAULT_AVATAR_URL } from '../avatar';
-import { Check, Moon, Plus, RefreshCw, Sun, UploadCloud } from 'lucide-react';
+import { Check, Moon, Plus, RefreshCw, Sun } from 'lucide-react';
 import {
   AURA_COLORS,
   BONUS_DAY,
@@ -30,21 +30,16 @@ interface TodayDashboardProps {
   questRecord: QuestRecord;
   isDark: boolean;
   onToggleTheme: () => void;
-  userUid: string | null;
-  authReady: boolean;
+  syncConfigured: boolean;
   syncState: 'cloud' | 'local' | 'syncing';
   syncProblem?: string | null;
   hasSyncError?: boolean;
-  localLogsToImport: number;
-  onSignIn: () => void;
-  onSignOut: () => void;
-  onImportLocal: () => void;
+  onOpenSync: () => void;
   onJumpToBadges: () => void;
   onOpenLogModal: (date: string) => void;
   onUseRestToken: () => void;
   onSkipRestToken: () => void;
   tokenOfferDismissed: boolean;
-  busy: boolean;
 }
 
 export const TodayDashboard: React.FC<TodayDashboardProps> = ({
@@ -54,21 +49,16 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   questRecord,
   isDark,
   onToggleTheme,
-  userUid,
-  authReady,
+  syncConfigured,
   syncState,
   syncProblem,
   hasSyncError,
-  localLogsToImport,
-  onSignIn,
-  onSignOut,
-  onImportLocal,
+  onOpenSync,
   onJumpToBadges,
   onOpenLogModal,
   onUseRestToken,
   onSkipRestToken,
   tokenOfferDismissed,
-  busy,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -128,39 +118,28 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
             <div
               className={`text-[11px] ${
-                hasSyncError || (userUid && syncState === 'local')
+                hasSyncError || (syncConfigured && syncState === 'local')
                   ? 'text-red-400 font-semibold'
                   : 'text-zinc-500'
               }`}
-              role={hasSyncError || (userUid && syncState === 'local') ? 'alert' : undefined}
+              role={hasSyncError || (syncConfigured && syncState === 'local') ? 'alert' : undefined}
             >
               {syncProblem}
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {userUid && localLogsToImport > 0 && (
-              <button
-                type="button"
-                onClick={onImportLocal}
-                className="min-h-[34px] px-2.5 rounded-lg border border-zinc-800 hover:border-zinc-600 text-[11px] font-semibold text-zinc-100 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <UploadCloud className="w-3.5 h-3.5" />
-                <span>Import {localLogsToImport}</span>
-              </button>
-            )}
-
             <button
               type="button"
-              onClick={onSignIn}
+              onClick={onOpenSync}
               className={
-                userUid
+                syncConfigured
                   ? 'min-h-[34px] px-2.5 rounded-lg border border-zinc-800 hover:border-zinc-600 text-[11px] font-semibold text-zinc-300 inline-flex items-center gap-1 cursor-pointer'
                   : 'min-h-[34px] px-2.5 rounded-lg bg-white text-zinc-950 hover:bg-zinc-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer'
               }
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-              <span>{userUid ? 'Sync' : 'Set up sync'}</span>
+              <span>{syncConfigured ? 'Sync' : 'Set up sync'}</span>
             </button>
 
             <button
@@ -424,7 +403,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={busy}
               onClick={onUseRestToken}
               className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-bold cursor-pointer"
             >

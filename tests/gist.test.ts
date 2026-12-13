@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { blankLog } from '../src/engine';
-import { readGist, SyncError, syncWithGist, writeGist } from '../src/sync/gist';
+import { findGist, readGist, SyncError, syncWithGist, writeGist } from '../src/sync/gist';
 import { emptyWorkspace, GIST_FILE, Workspace } from '../src/sync/model';
 
 const originalFetch = globalThis.fetch;
@@ -111,5 +111,31 @@ describe('gist sync safety', () => {
     await expect(readGist('tok', 'missing')).resolves.toBeNull();
     await expect(writeGist('tok', 'missing', emptyWorkspace())).rejects.toThrow(SyncError);
     await expect(writeGist('tok', undefined, emptyWorkspace())).rejects.toThrow(SyncError);
+  });
+
+  it('findGist stops when a page has fewer than 100 items and paginates past page 10 when full', async () => {
+    const shortFetch = vi.fn().mockResolvedValueOnce(
+      jsonResponse([{ id: 'other-1', files: { 'notes.txt': {} } }]),
+    );
+    globalThis.fetch = shortFetch as typeof fetch;
+
+    await expect(findGist('tok')).resolves.toBeUndefined();
+    expect(shortFetch).toHaveBeenCalledTimes(1);
+
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({
+      id: `other-${i}`,
+      files: { 'other.json': {} },
+    }));
+    const multiPageFetch = vi.fn();
+    for (let p = 1; p <= 11; p++) {
+      multiPageFetch.mockResolvedValueOnce(jsonResponse(fullPage));
+    }
+    multiPageFetch.mockResolvedValueOnce(
+      jsonResponse([{ id: 'found-on-12', files: { [GIST_FILE]: {} } }]),
+    );
+    globalThis.fetch = multiPageFetch as typeof fetch;
+
+    await expect(findGist('tok')).resolves.toBe('found-on-12');
+    expect(multiPageFetch).toHaveBeenCalledTimes(12);
   });
 });

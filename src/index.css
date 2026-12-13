@@ -51,7 +51,7 @@
 
 .aura-pulse {
   animation: auraPulse 3.2s ease-in-out infinite;
-  transform-origin: 66px 98px;
+  transform-origin: 69px 98px;
 }
 
 @media (prefers-reduced-motion: reduce) {

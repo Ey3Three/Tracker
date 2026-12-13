@@ -27,7 +27,6 @@ interface LogPracticeModalProps {
   draft: PracticeLog;
   editingExisting: boolean;
   goals: PoseGoal[];
-  busy: boolean;
   onClose: () => void;
   onSelectDate: (date: string) => void;
   onChangeDraft: (updater: (prev: PracticeLog) => PracticeLog) => void;
@@ -43,7 +42,6 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
   draft,
   editingExisting,
   goals,
-  busy,
   onClose,
   onSelectDate,
   onChangeDraft,
@@ -189,7 +187,6 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
                     ) : (
                       <button
                         type="button"
-                        disabled={busy}
                         onClick={() => {
                           setDeleteArmed(false);
                           onDelete(draft.date);
@@ -814,18 +811,13 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={busy}
                 onClick={() => {
                   setDeleteArmed(false);
                   onSave();
                 }}
-                className="min-h-[42px] flex-1 sm:flex-none sm:min-w-[200px] px-6 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-extrabold hover:opacity-90 cursor-pointer disabled:opacity-50"
+                className="min-h-[42px] flex-1 sm:flex-none sm:min-w-[200px] px-6 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-extrabold hover:opacity-90 cursor-pointer"
               >
-                {busy
-                  ? 'Saving…'
-                  : editingExisting
-                    ? 'Update practice'
-                    : 'Save practice'}
+                {editingExisting ? 'Update practice' : 'Save practice'}
               </button>
             </div>
           </motion.div>
