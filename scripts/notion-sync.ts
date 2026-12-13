@@ -11,8 +11,8 @@
 //  4. Merges the result back into the gist (keeping anything the app saved meanwhile).
 import { computeGame, parseDate, todayKey } from '../src/engine';
 import { findGist, readGist, writeGist } from '../src/sync/gist';
-import { emptyWorkspace, mergeWorkspaces, StoredGoal, StoredLog, Workspace } from '../src/sync/model';
-import { GoalRating, MoodKey, PoseGoal, PracticeLog, QuestRecord } from '../src/types';
+import { emptyWorkspace, later, mergeWorkspaces, StoredGoal, StoredLog, Workspace } from '../src/sync/model';
+import { GoalRating, GoalStatus, MoodKey, PoseGoal, PracticeLog, QuestRecord } from '../src/types';
 
 const LOGS_DS = '64535ba1-2538-48c7-a720-e2d9ffd814e9';
 const GOALS_DS = '9c80a666-4208-4707-871c-8c7567c7aa3e';
@@ -37,20 +37,29 @@ const MOOD_FROM_NOTION = Object.fromEntries(Object.entries(NOTION_MOOD).map(([k,
 
 const log = (...a: unknown[]) => console.log(...a);
 const plain = (id: string | null | undefined) => String(id || '').replace(/-/g, '');
-const later = (a?: string | null, b?: string | null) => (a || '') > (b || '');
 
 // ---------- Notion REST ----------
 async function notion(path: string, method = 'GET', body?: unknown): Promise<any> {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const res = await fetch(`https://api.notion.com/v1${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${NOTION_TOKEN}`,
-        'Notion-Version': NOTION_VERSION,
-        'Content-Type': 'application/json',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    let res: Response;
+    try {
+      res = await fetch(`https://api.notion.com/v1${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${NOTION_TOKEN}`,
+          'Notion-Version': NOTION_VERSION,
+          'Content-Type': 'application/json',
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (err) {
+      if (attempt < 4) {
+        const wait = 2 ** attempt;
+        await new Promise((r) => setTimeout(r, wait * 1000));
+        continue;
+      }
+      throw new Error(`Notion ${method} ${path} network error: ${err instanceof Error ? err.message : String(err)}`);
+    }
     if (res.status === 429 || res.status >= 500) {
       const wait = Number(res.headers.get('retry-after')) || 2 ** attempt;
       await new Promise((r) => setTimeout(r, wait * 1000));
@@ -144,7 +153,7 @@ function formatRatings(g: Record<string, GoalRating>): string {
     .filter(([, v]) => v && v.ability)
     .map(([pose, v]) => {
       const r = String(v.restriction || '').replace(/;/g, ',').trim();
-      return `${pose.replace(/[;()]/g, ',')} ${v.ability}/5${r ? ` (restriction: ${r})` : ''}`;
+      return `${pose.replace(/;/g, ',').trim()} ${v.ability}/5${r ? ` (restriction: ${r})` : ''}`;
     })
     .join('; ');
 }
@@ -152,13 +161,15 @@ function formatRatings(g: Record<string, GoalRating>): string {
 function logFromPage(p: any): StoredLog | null {
   const date = read(p, 'Date');
   if (!date) return null;
-  const intensity = read(p, 'Intensity');
+  const rawIntensity = read(p, 'Intensity');
+  const parsedIntensity = rawIntensity !== null && rawIntensity !== '' ? Number(rawIntensity) : NaN;
+  const intensity = Number.isFinite(parsedIntensity) ? parsedIntensity : null;
   return {
     date,
     duration: read(p, 'Duration (min)'),
     style: read(p, 'Style'),
     mood: MOOD_FROM_NOTION[read(p, 'Mood')] || null,
-    intensity: intensity ? Number(intensity) : null,
+    intensity,
     peaks: read(p, 'Skills / Peak Poses') || [],
     pain: !!read(p, 'Pain?'),
     painAreas: read(p, 'Pain Areas') || [],
@@ -199,13 +210,15 @@ function logValues(l: PracticeLog): Record<string, any> {
 function goalFromPage(p: any): StoredGoal {
   const pose = read(p, 'Pose') || 'Untitled pose';
   const steps = String(read(p, 'Ladder') || '').split(/\s*(?:→|->)\s*/).map((s) => s.trim()).filter(Boolean);
+  const rawStatus = read(p, 'Status');
+  const status: GoalStatus = rawStatus === 'Active' || rawStatus === 'Achieved' || rawStatus === 'Paused' ? rawStatus : 'Active';
   return {
     id: plain(p.id),
     pageId: plain(p.id),
     pose,
     steps: steps.length ? steps : [pose],
     step: Math.max(1, Math.round(Number(read(p, 'Current Step')) || 1)),
-    status: read(p, 'Status') || 'Active',
+    status,
     focus: read(p, 'Focus') || '',
     started: read(p, 'Started') || todayKey(),
     lastStepUp: read(p, 'Last Step Up'),
@@ -250,177 +263,216 @@ async function main() {
     throw new Error('Notion returned no pose goals. Check that the integration is connected to Pose Goals; nothing was changed.');
   }
 
-  // ----- logs (one per date) -----
-  const notionLogs = new Map<string, StoredLog>();
-  logPages.map(logFromPage).forEach((l) => {
-    if (!l) return;
-    const cur = notionLogs.get(l.date);
-    if (!cur || later(l.updatedAt, cur.updatedAt)) notionLogs.set(l.date, l);
-  });
-  const dates = new Set([...notionLogs.keys(), ...Object.keys(ws.logs), ...Object.keys(ws.deletedLogs)]);
-  for (const date of [...dates].sort()) {
-    const n = notionLogs.get(date);
-    const g = ws.logs[date];
-    const del = ws.deletedLogs[date];
-    if (!g && del) {
-      if (n && !later(n.updatedAt, del)) {
-        log(`Trash log ${date}`);
-        if (!DRY) await notion(`/pages/${n.pageId}`, 'PATCH', { in_trash: true });
-        counts.logsTrashed++;
-      } else if (n) {
-        ws.logs[date] = n; // edited in Notion after the app deleted it: keep it
-        delete ws.deletedLogs[date];
-        counts.logsFromNotion++;
-      }
-    } else if (g && !n) {
-      if (g.pageId) {
-        // It had a Notion page that is gone now: deleted in Notion.
-        delete ws.logs[date];
-        ws.deletedLogs[date] = now;
-        log(`Log ${date} was deleted in Notion; removing it from the app.`);
-      } else {
-        log(`Create log ${date}`);
-        if (!DRY) {
-          const vals = logValues(g);
-          const props = write(logSchema, vals);
-          Object.keys(props).forEach((k) => (vals as any)[k] === null && delete props[k]);
-          const res = await notion('/pages', 'POST', { parent: { type: 'data_source_id', data_source_id: LOGS_DS }, properties: props });
-          ws.logs[date] = { ...g, pageId: plain(res.id) };
+  let createdAnyPage = false;
+  let wroteGist = false;
+
+  try {
+    // ----- logs (one per date) -----
+    const notionLogs = new Map<string, StoredLog>();
+    logPages.map(logFromPage).forEach((l) => {
+      if (!l) return;
+      const cur = notionLogs.get(l.date);
+      if (!cur || later(l.updatedAt, cur.updatedAt)) notionLogs.set(l.date, l);
+    });
+    const dates = new Set([...notionLogs.keys(), ...Object.keys(ws.logs), ...Object.keys(ws.deletedLogs)]);
+    for (const date of [...dates].sort()) {
+      const n = notionLogs.get(date);
+      const g = ws.logs[date];
+      const del = ws.deletedLogs[date];
+      if (!g && del) {
+        if (n && !later(n.updatedAt, del)) {
+          log(`Trash log ${date}`);
+          if (!DRY) await notion(`/pages/${n.pageId}`, 'PATCH', { in_trash: true });
+          counts.logsTrashed++;
+        } else if (n) {
+          ws.logs[date] = n; // edited in Notion after the app deleted it: keep it
+          delete ws.deletedLogs[date];
+          counts.logsFromNotion++;
         }
-        counts.logsToNotion++;
-      }
-    } else if (g && n) {
-      if (later(g.updatedAt, n.updatedAt)) {
-        log(`Update log ${date} in Notion`);
-        if (!DRY) await notion(`/pages/${n.pageId}`, 'PATCH', { properties: write(logSchema, logValues(g)) });
-        ws.logs[date] = { ...g, pageId: n.pageId };
-        counts.logsToNotion++;
-      } else if (later(n.updatedAt, g.updatedAt)) {
+      } else if (g && !n) {
+        if (g.pageId) {
+          // It had a Notion page that is gone now: deleted in Notion.
+          delete ws.logs[date];
+          ws.deletedLogs[date] = now;
+          log(`Log ${date} was deleted in Notion; removing it from the app.`);
+        } else {
+          log(`Create log ${date}`);
+          if (!DRY) {
+            const vals = logValues(g);
+            const props = write(logSchema, vals);
+            Object.keys(props).forEach((k) => (vals as any)[k] === null && delete props[k]);
+            const res = await notion('/pages', 'POST', { parent: { type: 'data_source_id', data_source_id: LOGS_DS }, properties: props });
+            ws.logs[date] = { ...g, pageId: plain(res.id), updatedAt: res.last_edited_time || g.updatedAt };
+            createdAnyPage = true;
+          }
+          counts.logsToNotion++;
+        }
+      } else if (g && n) {
+        if (later(g.updatedAt, n.updatedAt)) {
+          log(`Update log ${date} in Notion`);
+          let editedAt = g.updatedAt;
+          if (!DRY) {
+            const res = await notion(`/pages/${n.pageId}`, 'PATCH', { properties: write(logSchema, logValues(g)) });
+            if (res?.last_edited_time) editedAt = res.last_edited_time;
+          }
+          ws.logs[date] = { ...g, pageId: n.pageId, updatedAt: editedAt };
+          counts.logsToNotion++;
+        } else if (later(n.updatedAt, g.updatedAt)) {
+          ws.logs[date] = n;
+          counts.logsFromNotion++;
+        } else if (g.pageId !== n.pageId) {
+          ws.logs[date] = { ...g, pageId: n.pageId };
+        }
+      } else if (n) {
         ws.logs[date] = n;
         counts.logsFromNotion++;
-      } else if (g.pageId !== n.pageId) {
-        ws.logs[date] = { ...g, pageId: n.pageId };
       }
-    } else if (n) {
-      ws.logs[date] = n;
-      counts.logsFromNotion++;
     }
-  }
 
-  // ----- pose goals -----
-  const notionGoals = new Map(goalPages.map((p) => [plain(p.id), goalFromPage(p)]));
-  const claimed = new Set<string>();
-  for (const [id, g] of Object.entries({ ...ws.goals })) {
-    const pid = g.pageId || (notionGoals.has(id) ? id : null);
-    const n = pid ? notionGoals.get(pid) : undefined;
-    if (pid) claimed.add(pid);
-    if (!pid) {
-      log(`Create goal ${g.pose}`);
+    // ----- pose goals -----
+    const notionGoals = new Map(goalPages.map((p) => [plain(p.id), goalFromPage(p)]));
+    const claimed = new Set<string>();
+    for (const [id, g] of Object.entries({ ...ws.goals })) {
+      const pid = g.pageId || (notionGoals.has(id) ? id : null);
+      const n = pid ? notionGoals.get(pid) : undefined;
+      if (pid) claimed.add(pid);
+      if (!pid) {
+        log(`Create goal ${g.pose}`);
+        if (!DRY) {
+          const vals = goalValues(g);
+          const res = await notion('/pages', 'POST', { parent: { type: 'data_source_id', data_source_id: GOALS_DS }, properties: write(goalSchema, vals) });
+          ws.goals[id] = { ...g, pageId: plain(res.id), updatedAt: res.last_edited_time || g.updatedAt };
+          createdAnyPage = true;
+        }
+        counts.goalsToNotion++;
+      } else if (!n) {
+        delete ws.goals[id];
+        ws.deletedGoals[id] = now;
+        log(`Goal ${g.pose} was deleted in Notion; removing it from the app.`);
+      } else if (later(g.updatedAt, n.updatedAt)) {
+        log(`Update goal ${g.pose} in Notion`);
+        let editedAt = g.updatedAt;
+        if (!DRY) {
+          const res = await notion(`/pages/${pid}`, 'PATCH', { properties: write(goalSchema, goalValues(g)) });
+          if (res?.last_edited_time) editedAt = res.last_edited_time;
+        }
+        ws.goals[id] = { ...g, pageId: pid, updatedAt: editedAt };
+        counts.goalsToNotion++;
+      } else if (later(n.updatedAt, g.updatedAt)) {
+        const mergedDates = [
+          ...new Set([
+            ...(g.stepUpDates ?? []),
+            ...(g.lastStepUp ? [g.lastStepUp] : []),
+            ...(n.lastStepUp ? [n.lastStepUp] : []),
+          ]),
+        ].sort();
+        ws.goals[id] = {
+          ...n,
+          id,
+          pageId: pid,
+          ...(mergedDates.length > 1 || g.stepUpDates ? { stepUpDates: mergedDates } : {}),
+        };
+        counts.goalsFromNotion++;
+      }
+    }
+    for (const [pid, n] of notionGoals) {
+      if (claimed.has(pid)) continue;
+      const del = ws.deletedGoals[pid];
+      if (del && !later(n.updatedAt, del)) {
+        log(`Trash goal ${n.pose}`);
+        if (!DRY) await notion(`/pages/${pid}`, 'PATCH', { in_trash: true });
+        counts.goalsTrashed++;
+      } else {
+        ws.goals[pid] = n;
+        delete ws.deletedGoals[pid];
+        counts.goalsFromNotion++;
+      }
+    }
+
+    // ----- quest -----
+    const quests: QuestRecord[] = questPages
+      .map((p) => ({
+        id: plain(p.id),
+        key: String(read(p, 'Key') || '').trim(),
+        name: read(p, 'Quest') || 'Quest',
+        theme: read(p, 'Theme') || '',
+        start: read(p, 'Start') || '',
+        cp1: read(p, 'Checkpoint I') || '',
+        cp2: read(p, 'Checkpoint II') || '',
+        end: read(p, 'End') || '',
+        status: read(p, 'Status') || 'Upcoming',
+        passed: Number(read(p, 'Checkpoints Passed')) || 0,
+      }))
+      .filter((q) => q.start && q.end)
+      .sort((a, b) => a.start.localeCompare(b.start));
+    const t = todayKey();
+    const quest = quests.find((q) => q.start <= t && q.end >= t) || quests.find((q) => q.start > t) || quests[quests.length - 1];
+    if (quest) ws.quest = quest;
+
+    // ----- stats row: rest tokens used come from both sides -----
+    const statsPage = statsPages.find((p) => plain(p.id) === STATS_PAGE) || statsPages[0];
+    const usedInNotion = String((statsPage && read(statsPage, 'Rest Tokens Used')) || '').split(/[\s,]+/).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x));
+    ws.restUsed = [...new Set([...ws.restUsed, ...usedInNotion])].sort();
+
+    // ----- game numbers, worked out by the app's own engine -----
+    const game = computeGame(
+      new Map(Object.entries(ws.logs)),
+      Object.values(ws.goals),
+      ws.quest,
+      new Set(ws.restUsed),
+    );
+    const used = ws.restUsed.join(', ');
+    if (statsPage) {
+      const have = { xp: read(statsPage, 'XP'), level: read(statsPage, 'Level'), tokens: read(statsPage, 'Rest Tokens'), used: read(statsPage, 'Rest Tokens Used') || '' };
+      if (have.xp !== game.xp || have.level !== game.level || have.tokens !== game.tokens || have.used !== used) {
+        log(`Stats: XP ${game.xp}, level ${game.level}, rest tokens ${game.tokens}`);
+        if (!DRY) await notion(`/pages/${plain(statsPage.id)}`, 'PATCH', { properties: write(statsSchema, { XP: game.xp, Level: game.level, 'Rest Tokens': game.tokens, 'Rest Tokens Used': used }) });
+      }
+    }
+    if (quest && quest.status !== 'Complete' && (quest.status !== game.quest.status || quest.passed !== game.quest.passedCps)) {
+      log(`Quest ${quest.name}: ${game.quest.status}, ${game.quest.passedCps} checkpoints`);
+      if (!DRY) await notion(`/pages/${quest.id}`, 'PATCH', { properties: write(questSchema, { Status: game.quest.status, 'Checkpoints Passed': game.quest.passedCps }) });
+      ws.quest = { ...quest, status: game.quest.status, passed: game.quest.passedCps };
+    }
+    const haveBadges = new Set(badgePages.map((p) => String(read(p, 'Key') || '').trim()));
+    for (const b of game.badges.filter((x) => x.date && !haveBadges.has(x.key))) {
+      log(`Badge earned: ${b.name}`);
       if (!DRY) {
-        const vals = goalValues(g);
-        const res = await notion('/pages', 'POST', { parent: { type: 'data_source_id', data_source_id: GOALS_DS }, properties: write(goalSchema, vals) });
-        ws.goals[id] = { ...g, pageId: plain(res.id) };
+        await notion('/pages', 'POST', {
+          parent: { type: 'data_source_id', data_source_id: BADGES_DS },
+          icon: { type: 'emoji', emoji: b.icon },
+          properties: write(badgeSchema, { Badge: b.name, Key: b.key, Category: b.cat, Icon: b.icon, Description: b.desc, Earned: b.date }),
+        });
       }
-      counts.goalsToNotion++;
-    } else if (!n) {
-      delete ws.goals[id];
-      ws.deletedGoals[id] = now;
-      log(`Goal ${g.pose} was deleted in Notion; removing it from the app.`);
-    } else if (later(g.updatedAt, n.updatedAt)) {
-      log(`Update goal ${g.pose} in Notion`);
-      if (!DRY) await notion(`/pages/${pid}`, 'PATCH', { properties: write(goalSchema, goalValues(g)) });
-      ws.goals[id] = { ...g, pageId: pid };
-      counts.goalsToNotion++;
-    } else if (later(n.updatedAt, g.updatedAt)) {
-      ws.goals[id] = { ...n, id, pageId: pid };
-      counts.goalsFromNotion++;
+      counts.badges++;
+    }
+
+    // ----- save back to the gist, keeping anything the app saved while this ran -----
+    ws.notionSyncedAt = now;
+    if (DRY) {
+      log('Dry run: nothing written.', counts);
+      return;
+    }
+    const fresh = (gistId && (await readGist(GIST_TOKEN, gistId))) || emptyWorkspace();
+    const merged = mergeWorkspaces(fresh, ws);
+    merged.notionSyncedAt = now;
+    merged.quest = ws.quest;
+    merged.restUsed = [...new Set([...merged.restUsed, ...ws.restUsed])].sort();
+    await writeGist(GIST_TOKEN, gistId, merged);
+    wroteGist = true;
+    log('Done.', counts);
+  } finally {
+    if (!DRY && !wroteGist && createdAnyPage) {
+      try {
+        const fresh = (gistId && (await readGist(GIST_TOKEN, gistId))) || emptyWorkspace();
+        const partial = mergeWorkspaces(fresh, ws);
+        await writeGist(GIST_TOKEN, gistId, partial);
+        log('Saved newly created Notion page links to the gist after partial failure.');
+      } catch (saveErr) {
+        console.error('Could not save newly created page links after failure:', saveErr instanceof Error ? saveErr.message : saveErr);
+      }
     }
   }
-  for (const [pid, n] of notionGoals) {
-    if (claimed.has(pid)) continue;
-    const del = ws.deletedGoals[pid];
-    if (del && !later(n.updatedAt, del)) {
-      log(`Trash goal ${n.pose}`);
-      if (!DRY) await notion(`/pages/${pid}`, 'PATCH', { in_trash: true });
-      counts.goalsTrashed++;
-    } else {
-      ws.goals[pid] = n;
-      delete ws.deletedGoals[pid];
-      counts.goalsFromNotion++;
-    }
-  }
-
-  // ----- quest -----
-  const quests: QuestRecord[] = questPages
-    .map((p) => ({
-      id: plain(p.id),
-      key: String(read(p, 'Key') || '').trim(),
-      name: read(p, 'Quest') || 'Quest',
-      theme: read(p, 'Theme') || '',
-      start: read(p, 'Start') || '',
-      cp1: read(p, 'Checkpoint I') || '',
-      cp2: read(p, 'Checkpoint II') || '',
-      end: read(p, 'End') || '',
-      status: read(p, 'Status') || 'Upcoming',
-      passed: Number(read(p, 'Checkpoints Passed')) || 0,
-    }))
-    .filter((q) => q.start && q.end)
-    .sort((a, b) => a.start.localeCompare(b.start));
-  const t = todayKey();
-  const quest = quests.find((q) => q.start <= t && q.end >= t) || quests.find((q) => q.start > t) || quests[quests.length - 1];
-  if (quest) ws.quest = quest;
-
-  // ----- stats row: rest tokens used come from both sides -----
-  const statsPage = statsPages.find((p) => plain(p.id) === STATS_PAGE) || statsPages[0];
-  const usedInNotion = String((statsPage && read(statsPage, 'Rest Tokens Used')) || '').split(/[\s,]+/).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x));
-  ws.restUsed = [...new Set([...ws.restUsed, ...usedInNotion])].sort();
-
-  // ----- game numbers, worked out by the app's own engine -----
-  const game = computeGame(
-    new Map(Object.entries(ws.logs)),
-    Object.values(ws.goals),
-    ws.quest,
-    new Set(ws.restUsed),
-  );
-  const used = ws.restUsed.join(', ');
-  if (statsPage) {
-    const have = { xp: read(statsPage, 'XP'), level: read(statsPage, 'Level'), tokens: read(statsPage, 'Rest Tokens'), used: read(statsPage, 'Rest Tokens Used') || '' };
-    if (have.xp !== game.xp || have.level !== game.level || have.tokens !== game.tokens || have.used !== used) {
-      log(`Stats: XP ${game.xp}, level ${game.level}, rest tokens ${game.tokens}`);
-      if (!DRY) await notion(`/pages/${plain(statsPage.id)}`, 'PATCH', { properties: write(statsSchema, { XP: game.xp, Level: game.level, 'Rest Tokens': game.tokens, 'Rest Tokens Used': used }) });
-    }
-  }
-  if (quest && quest.status !== 'Complete' && (quest.status !== game.quest.status || quest.passed !== game.quest.passedCps)) {
-    log(`Quest ${quest.name}: ${game.quest.status}, ${game.quest.passedCps} checkpoints`);
-    if (!DRY) await notion(`/pages/${quest.id}`, 'PATCH', { properties: write(questSchema, { Status: game.quest.status, 'Checkpoints Passed': game.quest.passedCps }) });
-    ws.quest = { ...quest, status: game.quest.status, passed: game.quest.passedCps };
-  }
-  const haveBadges = new Set(badgePages.map((p) => String(read(p, 'Key') || '').trim()));
-  for (const b of game.badges.filter((x) => x.date && !haveBadges.has(x.key))) {
-    log(`Badge earned: ${b.name}`);
-    if (!DRY) {
-      await notion('/pages', 'POST', {
-        parent: { type: 'data_source_id', data_source_id: BADGES_DS },
-        icon: { type: 'emoji', emoji: b.icon },
-        properties: write(badgeSchema, { Badge: b.name, Key: b.key, Category: b.cat, Icon: b.icon, Description: b.desc, Earned: b.date }),
-      });
-    }
-    counts.badges++;
-  }
-
-  // ----- save back to the gist, keeping anything the app saved while this ran -----
-  ws.notionSyncedAt = now;
-  if (DRY) {
-    log('Dry run: nothing written.', counts);
-    return;
-  }
-  const fresh = (gistId && (await readGist(GIST_TOKEN, gistId))) || emptyWorkspace();
-  const merged = mergeWorkspaces(fresh, ws);
-  merged.notionSyncedAt = now;
-  merged.quest = ws.quest;
-  merged.restUsed = [...new Set([...merged.restUsed, ...ws.restUsed])].sort();
-  await writeGist(GIST_TOKEN, gistId, merged);
-  log('Done.', counts);
 }
 
 main().catch((err) => {

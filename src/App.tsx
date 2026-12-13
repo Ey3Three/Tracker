@@ -75,6 +75,7 @@ function YogaJourneyApp() {
 
   const [ws, setWs] = useState<Workspace>(loadWorkspace);
   const [settings, setSettings] = useState<SyncSettings>(loadSettings);
+  const [today, setToday] = useState<string>(todayKey);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
@@ -113,6 +114,8 @@ function YogaJourneyApp() {
   const pendingRef = useRef(false);
   const lastSyncRef = useRef(0);
   const syncTimerRef = useRef<number | null>(null);
+  const pendingSyncTimerRef = useRef<number | null>(null);
+  const jumpTimerRef = useRef<number | null>(null);
   const armedXpSnapshotRef = useRef<{
     xp: number;
     level: number;
@@ -122,6 +125,30 @@ function YogaJourneyApp() {
 
   wsRef.current = ws;
   settingsRef.current = settings;
+
+  // Clear all pending timers on unmount
+  useEffect(() => () => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    if (xpPopTimerRef.current) window.clearTimeout(xpPopTimerRef.current);
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    if (pendingSyncTimerRef.current) window.clearTimeout(pendingSyncTimerRef.current);
+    if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current);
+  }, []);
+
+  // Refresh today key across midnight on visibility/focus
+  useEffect(() => {
+    const refreshToday = () => {
+      if (document.visibilityState === 'hidden') return;
+      const t = todayKey();
+      setToday((prev) => (prev === t ? prev : t));
+    };
+    document.addEventListener('visibilitychange', refreshToday);
+    window.addEventListener('focus', refreshToday);
+    return () => {
+      document.removeEventListener('visibilitychange', refreshToday);
+      window.removeEventListener('focus', refreshToday);
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -154,17 +181,17 @@ function YogaJourneyApp() {
 
   // ---------- storage and sync ----------
   const updateSettings = useCallback((patch: Partial<SyncSettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      Object.keys(next).forEach((k) => (next as any)[k] === undefined && delete (next as any)[k]);
-      saveSettings(next);
-      return next;
-    });
+    const next = { ...settingsRef.current, ...patch };
+    Object.keys(next).forEach((k) => (next as Record<string, unknown>)[k] === undefined && delete (next as Record<string, unknown>)[k]);
+    settingsRef.current = next;
+    saveSettings(next);
+    setSettings(next);
   }, []);
 
   const syncNow = useCallback(async (manual = false) => {
     const s = settingsRef.current;
-    if (!s.token) {
+    const tokenUsed = s.token;
+    if (!tokenUsed) {
       if (manual) setSyncOpen(true);
       return;
     }
@@ -176,29 +203,33 @@ function YogaJourneyApp() {
     setSyncing(true);
     try {
       const before = wsRef.current;
-      const res = await syncWithGist(s.token, s.gistId, before);
+      const res = await syncWithGist(tokenUsed, s.gistId, before);
+      if (settingsRef.current.token !== tokenUsed) return;
       // Keep anything saved on this device while the sync ran.
-      setWs((cur) => {
-        const next = cur === before ? res.workspace : mergeWorkspaces(cur, res.workspace);
-        if (cur !== before) pendingRef.current = true;
-        saveWorkspace(next);
-        return next;
-      });
+      const cur = wsRef.current;
+      const changedWhileSyncing = cur !== before;
+      const next = changedWhileSyncing ? mergeWorkspaces(cur, res.workspace) : res.workspace;
+      if (changedWhileSyncing) pendingRef.current = true;
+      wsRef.current = next;
+      saveWorkspace(next);
+      setWs(next);
       const at = nowIso();
       updateSettings({ gistId: res.gistId, lastSync: at });
       lastSyncRef.current = Date.now();
       setSyncError(null);
       if (manual) showToast('Synced ✓');
     } catch (err) {
+      if (settingsRef.current.token !== tokenUsed) return;
       const msg = err instanceof SyncError ? err.message : 'Sync failed. Your logs are saved on this device.';
       setSyncError(msg);
       if (manual) showToast(msg);
     } finally {
       syncingRef.current = false;
       setSyncing(false);
-      if (pendingRef.current) {
+      if (pendingRef.current && settingsRef.current.token) {
         pendingRef.current = false;
-        window.setTimeout(() => syncNow(), 500);
+        if (pendingSyncTimerRef.current) window.clearTimeout(pendingSyncTimerRef.current);
+        pendingSyncTimerRef.current = window.setTimeout(() => syncNow(), 500);
       }
     }
   }, [showToast, updateSettings]);
@@ -210,11 +241,10 @@ function YogaJourneyApp() {
 
   /** Applies a change, saves it on the device and queues a sync. */
   const commit = useCallback((fn: (w: Workspace) => Workspace) => {
-    setWs((cur) => {
-      const next = fn(cur);
-      saveWorkspace(next);
-      return next;
-    });
+    const next = fn(wsRef.current);
+    wsRef.current = next;
+    saveWorkspace(next);
+    setWs(next);
     scheduleSync();
   }, [scheduleSync]);
 
@@ -245,8 +275,17 @@ function YogaJourneyApp() {
 
   // Compute game metrics
   const game = useMemo(
-    () => computeGame(logs, goals, questRecord, restUsed),
-    [logs, goals, questRecord, restUsed],
+    () => computeGame(logs, goals, questRecord, restUsed, today),
+    [logs, goals, questRecord, restUsed, today],
+  );
+
+  const earnedBadgeSig = useMemo(
+    () =>
+      game.badges
+        .filter((b) => b.date)
+        .map((b) => b.key)
+        .join(','),
+    [game.badges],
   );
 
   // Show XP / Level-up / Badge popover after armed user actions
@@ -270,7 +309,7 @@ function YogaJourneyApp() {
     if (xpPopTimerRef.current) window.clearTimeout(xpPopTimerRef.current);
     xpPopTimerRef.current = window.setTimeout(() => setXpPopMsg(null), 2800);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [game.xp, game.level, game.badges.length]);
+  }, [game.xp, game.level, earnedBadgeSig]);
 
   const armXpPop = useCallback(() => {
     armedXpSnapshotRef.current = {
@@ -309,30 +348,33 @@ function YogaJourneyApp() {
     }
 
     const beforeWeek = game.s.weekCount;
-    const existing = ws.logs[draft.date];
-    const isNew = !existing;
-    const cleaned: StoredLog = {
-      ...draft,
-      painNotes: draft.pain ? draft.painNotes.trim() : '',
-      painAreas: draft.pain ? draft.painAreas : [],
-      severity: draft.pain ? draft.severity : null,
-      notes: draft.notes.trim(),
-      questions: draft.questions.trim(),
-      pageId: existing?.pageId ?? null,
-      updatedAt: nowIso(),
-    };
+    let isNew = false;
+    let savedLog: StoredLog | null = null;
 
     armXpPop();
     commit((w) => {
+      const existing = w.logs[draft.date];
+      isNew = !existing;
+      const cleaned: StoredLog = {
+        ...draft,
+        painNotes: draft.pain ? draft.painNotes.trim() : '',
+        painAreas: draft.pain ? draft.painAreas : [],
+        severity: draft.pain ? draft.severity : null,
+        notes: draft.notes.trim(),
+        questions: draft.questions.trim(),
+        pageId: existing?.pageId ?? null,
+        updatedAt: nowIso(),
+      };
+      savedLog = cleaned;
       const deletedLogs = { ...w.deletedLogs };
       delete deletedLogs[cleaned.date];
       return { ...w, logs: { ...w.logs, [cleaned.date]: cleaned }, deletedLogs };
     });
-    setDraft(structuredClone(cleaned));
+    if (savedLog) setDraft(structuredClone(savedLog));
     setLogModalOpen(false);
 
     const inThisWeek =
-      dateKey(mondayOf(parseDate(cleaned.date))) ===
+      dateKey(mondayOf(parseDate(draft.date))) ===
       dateKey(mondayOf(new Date()));
     showToast(
       isNew && inThisWeek && beforeWeek + 1 === GOAL_MIN
@@ -341,7 +383,7 @@ function YogaJourneyApp() {
           ? 'Practice logged 🧘'
           : 'Log updated ✓',
     );
-  }, [draft, game.s.weekCount, ws.logs, armXpPop, commit, showToast]);
+  }, [draft, game.s.weekCount, armXpPop, commit, showToast]);
 
   const handleDeleteLog = useCallback(
     (date: string) => {
@@ -376,32 +418,35 @@ function YogaJourneyApp() {
     }
   }, [game.offer]);
 
-  // Full practice session finished: log today as practiced, then open the
+  // Full practice session finished: log the session date as practiced, then open the
   // log so the journal is one tap away.
   const handleSessionComplete = useCallback(
-    (minutes: number) => {
-      const t = todayKey();
-      const existing = ws.logs[t];
+    (minutes: number, completedDate?: string) => {
+      const nowKey = todayKey();
+      const t = completedDate && completedDate <= nowKey ? completedDate : nowKey;
       const line = `Full practice session: ${minutes} minutes`;
-      const base: PracticeLog = existing ? structuredClone(existing) : blankLog(t);
-      const logged: StoredLog = {
-        ...base,
-        duration: (base.duration || 0) + minutes,
-        notes: base.notes ? `${base.notes}\n${line}` : line,
-        pageId: existing?.pageId ?? null,
-        updatedAt: nowIso(),
-      };
+      let savedLog: StoredLog | null = null;
       armXpPop();
       commit((w) => {
+        const existing = w.logs[t];
+        const base: PracticeLog = existing ? structuredClone(existing) : blankLog(t);
+        const logged: StoredLog = {
+          ...base,
+          duration: (base.duration || 0) + minutes,
+          notes: base.notes ? `${base.notes}\n${line}` : line,
+          pageId: existing?.pageId ?? null,
+          updatedAt: nowIso(),
+        };
+        savedLog = logged;
         const deletedLogs = { ...w.deletedLogs };
         delete deletedLogs[t];
         return { ...w, logs: { ...w.logs, [t]: logged }, deletedLogs };
       });
-      setDraft(structuredClone(logged));
+      if (savedLog) setDraft(structuredClone(savedLog));
       setLogModalOpen(true);
       showToast('Practice logged 🧘 Add your journal if you like.');
     },
-    [ws.logs, armXpPop, commit, showToast],
+    [armXpPop, commit, showToast],
   );
 
   const handleLogTimerSession = useCallback(
@@ -440,25 +485,30 @@ function YogaJourneyApp() {
 
   const handleStepUpGoal = useCallback(
     (goal: PoseGoal) => {
-      const atEnd = goal.step >= goal.steps.length;
+      if (goal.status === 'Achieved') return;
+      let steppedMsg: string | null = null;
       armXpPop();
       commit((w) => {
         const g = w.goals[goal.id];
-        if (!g) return w;
+        if (!g || g.status === 'Achieved') return w;
+        const atEnd = g.step >= g.steps.length;
+        const t = todayKey();
+        const prevDates = g.stepUpDates ?? (g.lastStepUp ? [g.lastStepUp] : []);
+        const stepUpDates = [...new Set([...prevDates, t])].sort();
         const updated: StoredGoal = {
           ...g,
           step: atEnd ? g.step : g.step + 1,
           status: atEnd ? 'Achieved' : g.status,
-          lastStepUp: todayKey(),
+          lastStepUp: t,
+          stepUpDates,
           updatedAt: nowIso(),
         };
+        steppedMsg = atEnd
+          ? `${g.pose} achieved! 🎉`
+          : `${g.pose}: on to “${g.steps[g.step]}”`;
         return { ...w, goals: { ...w.goals, [goal.id]: updated } };
       });
-      showToast(
-        atEnd
-          ? `${goal.pose} achieved! 🎉`
-          : `${goal.pose}: on to “${goal.steps[goal.step]}”`,
-      );
+      if (steppedMsg) showToast(steppedMsg);
     },
     [armXpPop, commit, showToast],
   );
@@ -505,7 +555,8 @@ function YogaJourneyApp() {
 
   const handleJumpToBadges = useCallback(() => {
     changeView('progress');
-    window.setTimeout(() => {
+    if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current);
+    jumpTimerRef.current = window.setTimeout(() => {
       badgeSectionRef.current?.scrollIntoView({
         behavior: 'smooth',
         block: 'start',
@@ -530,8 +581,8 @@ function YogaJourneyApp() {
         <TopBar
           view={view}
           onChangeView={changeView}
-          practicedToday={logs.has(todayKey())}
-          onOpenTodayLog={() => openLogModal(todayKey())}
+          practicedToday={logs.has(today)}
+          onOpenTodayLog={() => openLogModal(today)}
         />
 
         <main className="overflow-x-clip">
@@ -560,6 +611,7 @@ function YogaJourneyApp() {
                   authReady={true}
                   syncState={syncState}
                   syncProblem={syncLabel}
+                  hasSyncError={Boolean(syncError)}
                   localLogsToImport={0}
                   onSignIn={() => setSyncOpen(true)}
                   onSignOut={() => {}}
@@ -669,10 +721,21 @@ function YogaJourneyApp() {
           onClose={() => setSyncOpen(false)}
           onSaveToken={(token) => {
             updateSettings({ token, gistId: undefined });
-            settingsRef.current = { ...settingsRef.current, token, gistId: undefined };
             syncNow(true);
           }}
-          onRemoveToken={() => updateSettings({ token: undefined, gistId: undefined, lastSync: undefined })}
+          onRemoveToken={() => {
+            if (syncTimerRef.current) {
+              window.clearTimeout(syncTimerRef.current);
+              syncTimerRef.current = null;
+            }
+            if (pendingSyncTimerRef.current) {
+              window.clearTimeout(pendingSyncTimerRef.current);
+              pendingSyncTimerRef.current = null;
+            }
+            pendingRef.current = false;
+            setSyncError(null);
+            updateSettings({ token: undefined, gistId: undefined, lastSync: undefined });
+          }}
           onSyncNow={() => syncNow(true)}
         />
 

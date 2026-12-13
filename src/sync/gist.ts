@@ -7,9 +7,11 @@ const API = 'https://api.github.com';
 export class SyncError extends Error {}
 
 async function gh(token: string, path: string, init: RequestInit = {}) {
+  const method = (init.method || 'GET').toUpperCase();
   let res: Response;
   try {
     res = await fetch(`${API}${path}`, {
+      cache: 'no-store',
       ...init,
       headers: {
         Accept: 'application/vnd.github+json',
@@ -22,7 +24,7 @@ async function gh(token: string, path: string, init: RequestInit = {}) {
     throw new SyncError('No connection to GitHub. Your logs are saved on this device and will sync later.');
   }
   if (res.status === 401) throw new SyncError('GitHub rejected the token. Check it and that it has the "gist" scope.');
-  if (res.status === 404) return null;
+  if (res.status === 404 && method === 'GET') return null;
   if (!res.ok) throw new SyncError(`GitHub returned ${res.status}. Try again in a minute.`);
   return res.json();
 }
@@ -39,10 +41,29 @@ export async function findGist(token: string): Promise<string | undefined> {
 
 export async function readGist(token: string, id: string): Promise<Workspace | null> {
   const gist = await gh(token, `/gists/${id}`);
-  const file = gist?.files?.[GIST_FILE];
+  if (!gist) return null;
+  const file = gist.files?.[GIST_FILE];
   if (!file) return null;
-  const text = file.truncated ? await (await fetch(file.raw_url)).text() : file.content;
-  return parseWorkspace(text);
+  let text: string;
+  if (file.truncated) {
+    let rawRes: Response;
+    try {
+      rawRes = await fetch(file.raw_url, { cache: 'no-store' });
+    } catch {
+      throw new SyncError('No connection to GitHub while reading your practice data. Your logs are saved on this device and will sync later.');
+    }
+    if (!rawRes.ok) {
+      throw new SyncError(`GitHub returned ${rawRes.status} while reading your practice data. Try again in a minute.`);
+    }
+    text = await rawRes.text();
+  } else {
+    text = file.content;
+  }
+  const parsed = parseWorkspace(text);
+  if (!parsed) {
+    throw new SyncError('Remote gist data could not be read. Refusing to overwrite it.');
+  }
+  return parsed;
 }
 
 export async function writeGist(token: string, id: string | undefined, ws: Workspace): Promise<string> {
@@ -55,6 +76,7 @@ export async function writeGist(token: string, id: string | undefined, ws: Works
     method: 'POST',
     body: JSON.stringify({ description: GIST_DESCRIPTION, public: false, files }),
   });
+  if (!created?.id) throw new SyncError('GitHub did not return a gist id. Try again in a minute.');
   return created.id as string;
 }
 

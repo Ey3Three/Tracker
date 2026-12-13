@@ -85,9 +85,10 @@ export function blankLog(date: string): PracticeLog {
 export function computeStats(
   logs: Map<string, PracticeLog>,
   restUsed: Set<string>,
+  today: string = todayKey(),
 ): PracticeStats {
-  const t = todayKey();
-  const now = new Date();
+  const t = today;
+  const now = parseDate(t);
   const days = [...logs.keys()].filter((d) => d <= t).sort();
   const perWeek = new Map<string, number>();
   days.forEach((d) => {
@@ -99,7 +100,7 @@ export function computeStats(
   const weekCount = perWeek.get(thisWeek) || 0;
 
   const ok = (k: string) => (perWeek.get(k) || 0) >= GOAL_MIN || restUsed.has(k);
-  let cur = weekCount >= GOAL_MIN ? 1 : 0;
+  let cur = ok(thisWeek) ? 1 : 0;
   let c = addDays(mondayOf(now), -7);
   while (ok(dateKey(c))) {
     cur++;
@@ -141,7 +142,9 @@ export function computeStats(
     if (GOAL_DAYS.includes(wd)) maxDays++;
   }
 
-  const minutes = [...logs.values()].reduce((s, l) => s + (Number(l.duration) || 0), 0);
+  const minutes = [...logs.values()]
+    .filter((l) => l.date <= t)
+    .reduce((s, l) => s + Math.max(0, Number(l.duration) || 0), 0);
   return {
     days,
     perWeek,
@@ -196,10 +199,11 @@ export function evaluateQuest(
   logs: Map<string, PracticeLog>,
   goals: PoseGoal[],
   restUsed: Set<string>,
+  today: string = todayKey(),
 ): QuestEvaluation {
-  const t = todayKey();
+  const t = today;
   const start = parseDate(quest.start);
-  const active = goals.filter((g) => g.status === 'Active').map((g) => g.pose);
+  const activeGoals = goals.filter((g) => g.status === 'Active');
   const all = [...logs.values()].filter((l) => l.date <= t);
 
   const blocks: QuestBlock[] = [0, 1, 2].map((i) => {
@@ -210,13 +214,16 @@ export function evaluateQuest(
       const w = dateKey(addDays(bs, 7 * j));
       const we = dateKey(addDays(bs, 7 * j + 6));
       const L = all.filter((l) => l.date >= w && l.date <= we);
+      const weekActive = activeGoals
+        .filter((g) => !g.started || g.started <= we)
+        .map((g) => g.pose);
       return {
         w,
         over: we < t,
         started: w <= t,
         sessions: L.length >= GOAL_MIN || restUsed.has(w),
-        checks: active.length
-          ? active.every((p) => L.some((l) => l.goals && l.goals[p] && l.goals[p].ability))
+        checks: weekActive.length
+          ? weekActive.every((p) => L.some((l) => l.goals && l.goals[p] && l.goals[p].ability))
           : L.length > 0,
         gentle: L.some(isGentle),
       };
@@ -255,29 +262,28 @@ export function evaluateQuest(
     return { i, bk, ek, conds, state };
   });
 
-  const stepped = goals.some(
-    (g) => g.lastStepUp && g.lastStepUp >= quest.start && g.lastStepUp <= quest.end,
-  );
+  const stepped = goals.some((g) => {
+    const dates = g.stepUpDates && g.stepUpDates.length ? g.stepUpDates : g.lastStepUp ? [g.lastStepUp] : [];
+    return dates.some((d) => d >= quest.start && d <= quest.end);
+  });
   const passedCps = blocks.slice(0, 2).filter((b) => b.state === 'passed').length;
   const complete = blocks.every((b) => b.state === 'passed') && stepped;
   const status =
     t < quest.start ? 'Upcoming' : complete ? 'Complete' : t > quest.end ? 'Missed' : 'Active';
   const days = Math.max(1, Math.round((parseDate(quest.end).getTime() - start.getTime()) / 864e5) + 1);
-  const el = Math.max(
-    0,
-    Math.min(days, Math.round((parseDate(t).getTime() - start.getTime()) / 864e5) + 1),
-  );
+  const elapsedDays = Math.round((parseDate(t).getTime() - start.getTime()) / 864e5);
+  const el = Math.max(0, Math.min(days, elapsedDays + 1));
   const week =
     t < quest.start
       ? 0
-      : Math.min(12, Math.floor((parseDate(t).getTime() - start.getTime()) / (7 * 864e5)) + 1);
+      : Math.min(12, Math.floor(elapsedDays / 7) + 1);
 
   return { blocks, stepped, passedCps, complete, status, frac: el / days, week };
 }
 
-export function computeBodyScore(logs: Map<string, PracticeLog>): number {
+export function computeBodyScore(logs: Map<string, PracticeLog>, today: string = todayKey()): number {
   let b = 70;
-  const t = parseDate(todayKey());
+  const t = parseDate(today);
   for (let i = 59; i >= 0; i--) {
     const l = logs.get(dateKey(addDays(t, -i)));
     if (!l) {
@@ -328,15 +334,23 @@ export function buildBadgeList(
       cat: 'Skill',
       desc: 'Moved up a pose ladder',
     },
-    ...goals
-      .filter((g) => g.status !== 'Paused')
-      .map((g) => ({
-        key: `summit-${slugify(g.pose)}`,
-        icon: '⛰️',
-        name: `${g.pose} Summit`,
-        cat: 'Skill',
-        desc: `Reached the top of the ${g.pose} ladder`,
-      })),
+    ...(() => {
+      const seen = new Set<string>();
+      return goals
+        .filter((g) => g.status !== 'Paused')
+        .map((g) => ({
+          key: `summit-${slugify(g.pose) || g.id}`,
+          icon: '⛰️',
+          name: `${g.pose} Summit`,
+          cat: 'Skill',
+          desc: `Reached the top of the ${g.pose} ladder`,
+        }))
+        .filter((b) => {
+          if (seen.has(b.key)) return false;
+          seen.add(b.key);
+          return true;
+        });
+    })(),
     {
       key: 'pain-free-month',
       icon: '🌿',
@@ -388,9 +402,10 @@ export function computeGame(
   goals: PoseGoal[],
   questRecord: QuestRecord,
   restUsed: Set<string>,
+  today: string = todayKey(),
 ): GameSummary {
-  const s = computeStats(logs, restUsed);
-  const t = todayKey();
+  const s = computeStats(logs, restUsed, today);
+  const t = today;
   const thisW = s.thisWeek;
   const sortedLogs = [...logs.values()]
     .filter((l) => l.date <= t)
@@ -458,7 +473,7 @@ export function computeGame(
         : Math.max(0, Math.min(g.step, g.steps.length) - 1);
     parts.steps += XP_VALUES.step * done;
     if (done > 0) earn('step-up', g.lastStepUp || t);
-    if (g.status === 'Achieved') earn(`summit-${slugify(g.pose)}`, g.lastStepUp || t);
+    if (g.status === 'Achieved') earn(`summit-${slugify(g.pose) || g.id}`, g.lastStepUp || t);
   });
 
   let noted = 0;
@@ -466,9 +481,7 @@ export function computeGame(
   sortedLogs.forEach((l) => {
     if (String(l.notes || '').trim() && ++noted === 10) earn('reflective', l.date);
     const before = qs;
-    qs += String(l.questions || '')
-      .split('\n')
-      .filter((x) => x.trim()).length;
+    qs += extractLogQuestions(l).length;
     if (before < 10 && qs >= 10) earn('curious', l.date);
     if (/(^|\n)(Tabata:|Building Strength|Increasing Range of Motion)/.test(l.notes || '')) {
       earn('tabata', l.date);
@@ -489,7 +502,7 @@ export function computeGame(
     if (last < t && v.n >= 8 && !v.pain) earn('pain-free-month', last);
   });
 
-  const q = evaluateQuest(questRecord, logs, goals, restUsed);
+  const q = evaluateQuest(questRecord, logs, goals, restUsed, today);
   if (q.blocks[0].state === 'passed') {
     parts.quest += XP_VALUES.checkpoint;
     earn(`${questRecord.key}-1`, q.blocks[0].ek);
@@ -529,7 +542,7 @@ export function computeGame(
     earned,
     quest: q,
     ms,
-    body: computeBodyScore(logs),
+    body: computeBodyScore(logs, today),
     badges: buildBadgeList(earned, questRecord, goals),
   };
 }
@@ -597,28 +610,34 @@ export const formatTimerClock = (s: number): string => {
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 };
 
+export function extractLogQuestions(l: PracticeLog): string[] {
+  const lines = String(l.questions || '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  String(l.notes || '')
+    .split(/\n|(?<=\?)\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.endsWith('?'))
+    .forEach((s) => lines.push(s));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  lines.forEach((q) => {
+    const k = q.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(q);
+    }
+  });
+  return out;
+}
+
 export function extractQuestions(logs: Map<string, PracticeLog>): { q: string; date: string }[] {
   const qs: { q: string; date: string }[] = [];
   [...logs.values()]
     .sort((a, b) => b.date.localeCompare(a.date))
     .forEach((l) => {
-      const lines = String(l.questions || '')
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      String(l.notes || '')
-        .split(/\n|(?<=\?)\s+/)
-        .map((s) => s.trim())
-        .filter((s) => s.endsWith('?'))
-        .forEach((s) => lines.push(s));
-      const seen = new Set<string>();
-      lines.forEach((q) => {
-        const k = q.toLowerCase();
-        if (!seen.has(k)) {
-          seen.add(k);
-          qs.push({ q, date: l.date });
-        }
-      });
+      extractLogQuestions(l).forEach((q) => qs.push({ q, date: l.date }));
     });
   return qs;
 }

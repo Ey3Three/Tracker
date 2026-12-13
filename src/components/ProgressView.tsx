@@ -234,7 +234,14 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
             </p>
           )}
 
-          <div className="h-2.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
+          <div
+            className="h-2.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden"
+            role="progressbar"
+            aria-label={`${questRecord.name} Quest progress`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(q.frac * 100)}
+          >
             <div
               className="h-full bg-zinc-900 dark:bg-zinc-100 rounded-full"
               style={{ width: `${Math.round(q.frac * 100)}%` }}
@@ -330,9 +337,9 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {game.badges.map((b) => (
+            {game.badges.map((b, idx) => (
               <div
-                key={b.key}
+                key={`${b.key}-${idx}`}
                 title={b.desc}
                 className={`p-4 rounded-2xl border text-center space-y-2 transition-colors ${
                   b.date
@@ -423,7 +430,9 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenLog(t)}
+              onClick={() =>
+                onChangeCalMonth(new Date(now.getFullYear(), now.getMonth(), 1))
+              }
               className="min-h-[36px] px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:border-zinc-500 cursor-pointer"
             >
               Today

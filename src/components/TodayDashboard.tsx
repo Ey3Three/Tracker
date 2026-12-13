@@ -9,6 +9,7 @@ import {
   GOAL_MAX,
   GOAL_MIN,
   MILESTONES,
+  TOKEN_MAX,
   WK_LABELS,
 } from '../constants';
 import {
@@ -33,6 +34,7 @@ interface TodayDashboardProps {
   authReady: boolean;
   syncState: 'cloud' | 'local' | 'syncing';
   syncProblem?: string | null;
+  hasSyncError?: boolean;
   localLogsToImport: number;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -56,6 +58,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   authReady,
   syncState,
   syncProblem,
+  hasSyncError,
   localLogsToImport,
   onSignIn,
   onSignOut,
@@ -123,7 +126,14 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <div className="text-[11px] font-medium text-zinc-400 truncate">
               {formatLongDate(t)}
             </div>
-            <div className="text-[11px] text-zinc-500">
+            <div
+              className={`text-[11px] ${
+                hasSyncError || (userUid && syncState === 'local')
+                  ? 'text-red-400 font-semibold'
+                  : 'text-zinc-500'
+              }`}
+              role={hasSyncError || (userUid && syncState === 'local') ? 'alert' : undefined}
+            >
               {syncProblem}
             </div>
           </div>
@@ -338,7 +348,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 ·
               </span>
               <span>
-                <strong className="text-white num">{game.tokens}</strong>/2 rest tokens
+                <strong className="text-white num">{game.tokens}</strong>/{TOKEN_MAX} rest tokens
               </span>
               <span aria-hidden="true" className="text-zinc-600">
                 ·
