@@ -24,11 +24,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { JournalView } from './components/JournalView';
 import { LogPracticeModal } from './components/LogPracticeModal';
 import { PracticeView } from './components/PracticeView';
-import { SessionTimer } from './components/SessionTimer';
 import { ProgressView } from './components/ProgressView';
 import { SyncSheet } from './components/SyncSheet';
 import { TodayDashboard } from './components/TodayDashboard';
 import { TopBar } from './components/TopBar';
+import { useSessionTimer } from './hooks/useSessionTimer';
 
 const VIEW_STORAGE_KEY = 'yogaJourney.view';
 const THEME_STORAGE_KEY = 'yogaJourney.theme';
@@ -449,6 +449,8 @@ function YogaJourneyApp() {
     [armXpPop, commit, showToast],
   );
 
+  const sessionTimer = useSessionTimer(handleSessionComplete);
+
   const handleLogTimerSession = useCallback(
     ({
       minutes,
@@ -583,6 +585,7 @@ function YogaJourneyApp() {
           onChangeView={changeView}
           practicedToday={logs.has(today)}
           onOpenTodayLog={() => openLogModal(today)}
+          sessionTimer={sessionTimer}
         />
 
         <main className="overflow-x-clip">
@@ -632,8 +635,8 @@ function YogaJourneyApp() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
               >
-                <SessionTimer onComplete={handleSessionComplete} />
                 <PracticeView
+                  sessionTimer={sessionTimer}
                   logs={logs}
                   goals={goals}
                   onLogTimerSession={handleLogTimerSession}

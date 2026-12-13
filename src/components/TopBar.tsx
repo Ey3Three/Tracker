@@ -2,12 +2,17 @@ import React, { useRef } from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, CalendarDays, Check, Plus, Sun, Timer } from 'lucide-react';
 import { AppView } from '../types';
+import {
+  formatSessionPillClock,
+  SessionTimerController,
+} from '../hooks/useSessionTimer';
 
 interface TopBarProps {
   view: AppView;
   onChangeView: (v: AppView) => void;
   practicedToday: boolean;
   onOpenTodayLog: () => void;
+  sessionTimer: SessionTimerController;
 }
 
 const NAV_ITEMS: {
@@ -26,8 +31,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   onChangeView,
   practicedToday,
   onOpenTodayLog,
+  sessionTimer,
 }) => {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const showSessionPill =
+    view !== 'practice' && sessionTimer.started && sessionTimer.left > 0;
 
   const handleKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
@@ -43,7 +51,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <>
       <header className="sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)] bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-6">
           <a
             href="#today"
             onClick={(e) => {
@@ -96,27 +104,59 @@ export const TopBar: React.FC<TopBarProps> = ({
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={onOpenTodayLog}
-            className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              practicedToday
-                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                : 'bg-zinc-950 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200'
-            }`}
-          >
-            {practicedToday ? (
-              <>
-                <Check className="w-4 h-4 shrink-0" />
-                <span>Practiced</span>
-              </>
-            ) : (
-              <>
-                <Plus className="w-4 h-4 shrink-0" />
-                <span>Log practice</span>
-              </>
+          <div className="flex items-center gap-2 shrink-0">
+            {showSessionPill && (
+              <button
+                type="button"
+                onClick={() => onChangeView('practice')}
+                aria-label={
+                  sessionTimer.running
+                    ? 'Session timer running, return to Practice'
+                    : 'Session timer paused, return to Practice'
+                }
+                title={
+                  sessionTimer.running
+                    ? 'Session timer running — click to return to Practice'
+                    : 'Session timer paused — click to return to Practice'
+                }
+                className="min-h-[38px] px-3 py-1.5 rounded-full bg-zinc-950 text-white dark:bg-zinc-900 border border-zinc-800 dark:border-zinc-700 hover:bg-zinc-800 dark:hover:bg-zinc-800 text-xs sm:text-sm font-bold font-mono-num whitespace-nowrap shrink-0 inline-flex items-center gap-2 transition-colors cursor-pointer shadow-xs"
+              >
+                <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
+                  {sessionTimer.running && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                      sessionTimer.running ? 'bg-[#D82900]' : 'bg-red-500/50'
+                    }`}
+                  />
+                </span>
+                <span>{formatSessionPillClock(sessionTimer.left)}</span>
+              </button>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={onOpenTodayLog}
+              className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                practicedToday
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'bg-zinc-950 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200'
+              }`}
+            >
+              {practicedToday ? (
+                <>
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>Practiced</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Log practice</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
