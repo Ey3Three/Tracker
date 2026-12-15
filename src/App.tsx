@@ -11,6 +11,16 @@ import {
 } from './engine';
 import { syncWithGist, SyncError } from './sync/gist';
 import {
+  clearActionsToken,
+  FOCUS_ACTIONS_KEY,
+  loadActionsToken,
+  LOCAL_ACTIONS_KEY,
+  NotionActionError,
+  saveActionsToken,
+  SHARED_ACTIONS_KEY,
+  triggerNotionSync,
+} from './sync/actions';
+import {
   loadSettings,
   loadWorkspace,
   nowIso,
@@ -79,6 +89,11 @@ function YogaJourneyApp() {
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [actionsToken, setActionsToken] = useState<string | null>(loadActionsToken);
+  const [notionSyncing, setNotionSyncing] = useState(false);
+  const [notionStatus, setNotionStatus] = useState<string | null>(null);
+  const [notionError, setNotionError] = useState<string | null>(null);
+  const [needsActionsToken, setNeedsActionsToken] = useState(false);
   const displayName = 'Quamay';
 
   const logs = useMemo(() => new Map<string, PracticeLog>(Object.entries(ws.logs)), [ws.logs]);
@@ -110,7 +125,11 @@ function YogaJourneyApp() {
   const xpPopTimerRef = useRef<number | null>(null);
   const wsRef = useRef(ws);
   const settingsRef = useRef(settings);
+  const actionsTokenRef = useRef(actionsToken);
   const syncingRef = useRef(false);
+  const syncPromiseRef = useRef<Promise<boolean> | null>(null);
+  const notionSyncingRef = useRef(false);
+  const notionAbortRef = useRef<AbortController | null>(null);
   const pendingRef = useRef(false);
   const lastSyncRef = useRef(0);
   const syncTimerRef = useRef<number | null>(null);
@@ -125,14 +144,17 @@ function YogaJourneyApp() {
 
   wsRef.current = ws;
   settingsRef.current = settings;
+  actionsTokenRef.current = actionsToken;
 
-  // Clear all pending timers on unmount
+  // Clear all pending timers and abort any in-flight Notion sync on unmount
   useEffect(() => () => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     if (xpPopTimerRef.current) window.clearTimeout(xpPopTimerRef.current);
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     if (pendingSyncTimerRef.current) window.clearTimeout(pendingSyncTimerRef.current);
     if (jumpTimerRef.current) window.clearTimeout(jumpTimerRef.current);
+    notionAbortRef.current?.abort();
+    notionAbortRef.current = null;
   }, []);
 
   // Refresh today key across midnight on visibility/focus
@@ -188,51 +210,154 @@ function YogaJourneyApp() {
     setSettings(next);
   }, []);
 
-  const syncNow = useCallback(async (manual = false) => {
+  const syncNow = useCallback(async (manual = false): Promise<boolean> => {
     const s = settingsRef.current;
     const tokenUsed = s.token;
     if (!tokenUsed) {
       if (manual) setSyncOpen(true);
-      return;
+      return false;
     }
     if (syncingRef.current) {
       pendingRef.current = true;
-      return;
+      return syncPromiseRef.current ? await syncPromiseRef.current : false;
     }
     syncingRef.current = true;
     setSyncing(true);
-    try {
-      const before = wsRef.current;
-      const res = await syncWithGist(tokenUsed, s.gistId, before);
-      if (settingsRef.current.token !== tokenUsed) return;
-      // Keep anything saved on this device while the sync ran.
-      const cur = wsRef.current;
-      const changedWhileSyncing = cur !== before;
-      const next = changedWhileSyncing ? mergeWorkspaces(cur, res.workspace) : res.workspace;
-      if (changedWhileSyncing) pendingRef.current = true;
-      wsRef.current = next;
-      saveWorkspace(next);
-      setWs(next);
-      const at = nowIso();
-      updateSettings({ gistId: res.gistId, lastSync: at });
-      lastSyncRef.current = Date.now();
-      setSyncError(null);
-      if (manual) showToast('Synced ✓');
-    } catch (err) {
-      if (settingsRef.current.token !== tokenUsed) return;
-      const msg = err instanceof SyncError ? err.message : 'Sync failed. Your logs are saved on this device.';
-      setSyncError(msg);
-      if (manual) showToast(msg);
-    } finally {
-      syncingRef.current = false;
-      setSyncing(false);
-      if (pendingRef.current && settingsRef.current.token) {
-        pendingRef.current = false;
-        if (pendingSyncTimerRef.current) window.clearTimeout(pendingSyncTimerRef.current);
-        pendingSyncTimerRef.current = window.setTimeout(() => syncNow(), 500);
+    const run = (async (): Promise<boolean> => {
+      try {
+        const before = wsRef.current;
+        const res = await syncWithGist(tokenUsed, s.gistId, before);
+        if (settingsRef.current.token !== tokenUsed) return false;
+        // Keep anything saved on this device while the sync ran.
+        const cur = wsRef.current;
+        const changedWhileSyncing = cur !== before;
+        const next = changedWhileSyncing ? mergeWorkspaces(cur, res.workspace) : res.workspace;
+        if (changedWhileSyncing) pendingRef.current = true;
+        wsRef.current = next;
+        saveWorkspace(next);
+        setWs(next);
+        const at = nowIso();
+        updateSettings({ gistId: res.gistId, lastSync: at });
+        lastSyncRef.current = Date.now();
+        setSyncError(null);
+        if (manual) showToast('Synced ✓');
+        return true;
+      } catch (err) {
+        if (settingsRef.current.token !== tokenUsed) return false;
+        const msg = err instanceof SyncError ? err.message : 'Sync failed. Your logs are saved on this device.';
+        setSyncError(msg);
+        if (manual) showToast(msg);
+        return false;
+      } finally {
+        syncingRef.current = false;
+        syncPromiseRef.current = null;
+        setSyncing(false);
+        if (pendingRef.current && settingsRef.current.token) {
+          pendingRef.current = false;
+          if (pendingSyncTimerRef.current) window.clearTimeout(pendingSyncTimerRef.current);
+          pendingSyncTimerRef.current = window.setTimeout(() => syncNow(), 500);
+        }
       }
-    }
+    })();
+    syncPromiseRef.current = run;
+    return run;
   }, [showToast, updateSettings]);
+
+  const handleSyncWithNotion = useCallback(async () => {
+    if (!settingsRef.current.token) {
+      setSyncOpen(true);
+      return;
+    }
+    const token = actionsTokenRef.current;
+    if (!token) {
+      setNeedsActionsToken(true);
+      setSyncOpen(true);
+      return;
+    }
+    if (notionSyncingRef.current) return;
+
+    notionSyncingRef.current = true;
+    setNotionSyncing(true);
+    setNotionError(null);
+    setNeedsActionsToken(false);
+    setNotionStatus('Syncing with Notion…');
+
+    const controller = new AbortController();
+    notionAbortRef.current?.abort();
+    notionAbortRef.current = controller;
+
+    try {
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      if (syncPromiseRef.current) {
+        await syncPromiseRef.current;
+      }
+      if (controller.signal.aborted) return;
+
+      // 1. Push local logs/goals to the Gist before Notion runs.
+      const pushed = await syncNow(false);
+      if (controller.signal.aborted) return;
+      if (!pushed) {
+        const msg = 'Could not sync local changes to GitHub Gist before Notion sync.';
+        setNotionError(msg);
+        showToast(msg);
+        return;
+      }
+
+      // 2. Trigger GitHub Actions Notion sync and poll until completion.
+      const ok = await triggerNotionSync(token, {
+        signal: controller.signal,
+        onStatus: (msg) => {
+          if (!controller.signal.aborted) setNotionStatus(msg);
+        },
+      });
+      if (controller.signal.aborted) return;
+      if (!ok) {
+        const msg = 'Notion sync failed in GitHub Actions. Check your repository Actions tab.';
+        setNotionError(msg);
+        showToast(msg);
+        return;
+      }
+
+      // 3. Pull any edits/new logs/goals from Notion right back into the app.
+      setNotionStatus('Pulling updates from Notion…');
+      const pulled = await syncNow(false);
+      if (controller.signal.aborted) return;
+      if (!pulled) {
+        const msg = 'Notion synced, but pulling updates from GitHub Gist failed.';
+        setNotionError(msg);
+        showToast(msg);
+        return;
+      }
+
+      setNotionError(null);
+      showToast('Synced with Notion');
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return;
+      }
+      if (err instanceof NotionActionError) {
+        setNotionError(err.message);
+        if (err.status === 401 || err.status === 403 || err.status === 404) {
+          setNeedsActionsToken(true);
+        }
+        showToast(err.message);
+      } else {
+        const msg = 'Notion sync failed. Try again in a minute.';
+        setNotionError(msg);
+        showToast(msg);
+      }
+    } finally {
+      if (notionAbortRef.current === controller) {
+        notionAbortRef.current = null;
+      }
+      notionSyncingRef.current = false;
+      setNotionSyncing(false);
+      setNotionStatus(null);
+    }
+  }, [showToast, syncNow]);
 
   const scheduleSync = useCallback(() => {
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
@@ -268,6 +393,13 @@ function YogaJourneyApp() {
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'yogaJourney.workspace.v1') setWs(loadWorkspace());
+      if (
+        e.key === LOCAL_ACTIONS_KEY ||
+        e.key === SHARED_ACTIONS_KEY ||
+        e.key === FOCUS_ACTIONS_KEY
+      ) {
+        setActionsToken(loadActionsToken());
+      }
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
@@ -566,16 +698,19 @@ function YogaJourneyApp() {
     }, 180);
   }, [changeView]);
 
-  const syncState: 'cloud' | 'local' | 'syncing' = syncing ? 'syncing' : settings.token && !syncError ? 'cloud' : 'local';
-  const syncLabel = syncing
-    ? 'Syncing…'
-    : !settings.token
-      ? 'Saved on this device'
-      : syncError
-        ? syncError
-        : ws.notionSyncedAt
-          ? `Synced · Notion updated ${shortAgo(ws.notionSyncedAt)}`
-          : 'Synced · waiting for the first Notion sync';
+  const syncState: 'cloud' | 'local' | 'syncing' =
+    syncing || notionSyncing ? 'syncing' : settings.token && !syncError ? 'cloud' : 'local';
+  const syncLabel = notionSyncing
+    ? (notionStatus || 'Syncing with Notion…')
+    : syncing
+      ? 'Syncing…'
+      : !settings.token
+        ? 'Saved on this device'
+        : syncError
+          ? syncError
+          : ws.notionSyncedAt
+            ? `Synced · Notion updated ${shortAgo(ws.notionSyncedAt)}`
+            : 'Synced · waiting for the first Notion sync';
 
   return (
     <MotionConfig reducedMotion="user">
@@ -712,6 +847,11 @@ function YogaJourneyApp() {
           syncError={syncError}
           notionSyncedAt={ws.notionSyncedAt}
           logCount={logs.size}
+          hasActionsToken={Boolean(actionsToken)}
+          notionSyncing={notionSyncing}
+          notionStatus={notionStatus}
+          notionError={notionError}
+          needsActionsToken={needsActionsToken}
           onClose={() => setSyncOpen(false)}
           onSaveToken={(token) => {
             updateSettings({ token, gistId: undefined });
@@ -726,11 +866,33 @@ function YogaJourneyApp() {
               window.clearTimeout(pendingSyncTimerRef.current);
               pendingSyncTimerRef.current = null;
             }
+            notionAbortRef.current?.abort();
+            notionAbortRef.current = null;
             pendingRef.current = false;
             setSyncError(null);
+            setNotionError(null);
+            setNeedsActionsToken(false);
             updateSettings({ token: undefined, gistId: undefined, lastSync: undefined });
           }}
           onSyncNow={() => syncNow(true)}
+          onSyncWithNotion={handleSyncWithNotion}
+          onSaveActionsToken={(token) => {
+            const trimmed = token.trim();
+            if (!trimmed) return;
+            saveActionsToken(trimmed);
+            setActionsToken(trimmed);
+            setNotionError(null);
+            setNeedsActionsToken(false);
+            showToast('Actions token saved');
+          }}
+          onClearActionsToken={() => {
+            clearActionsToken();
+            setActionsToken(null);
+            setNotionError(null);
+            setNeedsActionsToken(false);
+            showToast('Actions token cleared');
+          }}
+          onDismissActionsPrompt={() => setNeedsActionsToken(false)}
         />
 
         {/* XP / Level / Badge Popover */}
