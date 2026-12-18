@@ -1,26 +1,23 @@
-// Loud, unmistakable, and mobile-reliable audio engine for both the Tabata
+// Loud, unmistakable, music-friendly audio engine for both the Tabata
 // (interval) timer and the 1h15m full practice session timer.
 //
-// Why this exists:
-// - Pure single-oscillator sine waves at low gain (0.14–0.25) are barely audible
-//   on phone speakers across a yoga mat.
-// - Mobile browsers (iOS Safari, Android Chrome, PWAs) auto-suspend idle
-//   AudioContexts after ~30s of silence (e.g. during 60s passive stretches) or
-//   interrupt them when notifications arrive / screen dims.
-// - On iOS, pure Web Audio is silenced by the hardware mute switch unless
-//   `navigator.audioSession.type = 'playback'` is set or an HTMLAudioElement
-//   plays through the media playback channel.
-//
-// How we solve all three:
-// 1. Synthesize multi-harmonic, phone-speaker-friendly cues with soft-clipping
-//    loudness boost into PCM buffers (and tiny in-memory WAV Blob URLs).
-// 2. Unlock both Web Audio and a reusable HTMLAudioElement synchronously inside
-//    user gestures, and set `navigator.audioSession.type = 'playback'` when
-//    available.
-// 3. Keep the AudioContext alive with an inaudible keep-alive node while any
-//    timer is running, recover automatically on visibility/focus/pageshow, and
-//    fall back to the pre-rendered WAV HTMLAudioElement if Web Audio is
-//    suspended, interrupted, or silenced on older iOS.
+// Design goals:
+// 1. Mix cleanly with other music apps (Spotify, Apple Music, YouTube Music,
+//    Podcasts) — NEVER pause or hijack background audio!
+//    - Uses `navigator.audioSession.type = 'ambient'` on iOS Safari (instead of
+//      `'playback'`, which pauses other music apps).
+//    - Uses pure Web Audio API short bursts (no HTMLAudioElement and no
+//      continuous keep-alive oscillator, both of which grab exclusive OS media
+//      audio focus on iOS and Android).
+// 2. Loud & unmistakably distinct over music:
+//    - Multi-harmonic PCM buffers in phone-speaker sweet-spot frequencies with
+//      soft-clipping drive + DynamicsCompressorNode so cues cut right through
+//      background music without clipping.
+// 3. Consistent & drop-free across 60s silent intervals:
+//    - Unlocks AudioContext synchronously inside user taps before any `await`.
+//    - Automatically recovers suspended/interrupted AudioContexts on
+//      visibility/focus/pageshow, via a silent state-check timer while running,
+//      and right before playing every cue.
 
 export type TimerCue =
   | 'prep'
@@ -307,23 +304,21 @@ export function renderCueSamples(
     for (let i = 0; i < toneLen && startIdx + i < length; i++) {
       const t = i / sampleRate;
       const progress = i / toneLen;
-      // Fast attack, strong initial body, smooth exponential tail.
       let env: number;
       if (i < attackSamples) {
         env = i / attackSamples;
       } else {
-        const decayProgress = (i - attackSamples) / Math.max(1, toneLen - attackSamples);
-        // Keep the first ~25% punchy, then decay smoothly to silence.
+        const decayProgress =
+          (i - attackSamples) / Math.max(1, toneLen - attackSamples);
         env = Math.pow(1 - decayProgress, 1.35);
       }
 
       let sample = 0;
       for (const [mult, weight] of tone.harmonics) {
         const harmonicFreq = tone.freq * mult;
-        // Skip harmonics above Nyquist to avoid aliasing.
         if (harmonicFreq >= sampleRate * 0.45) continue;
-        // Slightly faster decay on upper harmonics for a natural bell/chime feel.
-        const harmonicDecay = mult > 1 ? Math.pow(1 - progress, 0.35 * (mult - 1)) : 1;
+        const harmonicDecay =
+          mult > 1 ? Math.pow(1 - progress, 0.35 * (mult - 1)) : 1;
         sample +=
           Math.sin(2 * Math.PI * harmonicFreq * t) * weight * harmonicDecay;
       }
@@ -335,7 +330,6 @@ export function renderCueSamples(
   // Soft saturation + peak normalization so phone speakers stay loud & clean.
   let peak = 0;
   for (let i = 0; i < length; i++) {
-    // Gentle drive through tanh boosts RMS loudness dramatically.
     const driven = Math.tanh(out[i] * 1.45);
     out[i] = driven;
     const abs = Math.abs(driven);
@@ -352,61 +346,6 @@ export function renderCueSamples(
   return out;
 }
 
-/** Encodes mono Float32Array samples into a standard 16-bit PCM WAV buffer. */
-export function encodeWav(
-  samples: Float32Array,
-  sampleRate: number = SAMPLE_RATE,
-): ArrayBuffer {
-  const numSamples = samples.length;
-  const dataSize = numSamples * 2;
-  const buffer = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(buffer);
-
-  const writeAscii = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i++) {
-      view.setUint8(offset + i, text.charCodeAt(i));
-    }
-  };
-
-  writeAscii(0, 'RIFF');
-  view.setUint32(4, 36 + dataSize, true);
-  writeAscii(8, 'WAVE');
-  writeAscii(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // Mono
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // Byte rate
-  view.setUint16(32, 2, true); // Block align
-  view.setUint16(34, 16, true); // Bits per sample
-  writeAscii(36, 'data');
-  view.setUint32(40, dataSize, true);
-
-  let offset = 44;
-  for (let i = 0; i < numSamples; i++) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(
-      offset,
-      clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff),
-      true,
-    );
-    offset += 2;
-  }
-
-  return buffer;
-}
-
-function createSilentWavDataUri(): string {
-  // 20ms of silence at 8000Hz — tiny WAV used to unlock HTMLAudioElement on iOS.
-  const buf = encodeWav(new Float32Array(160), 8000);
-  const bytes = new Uint8Array(buf);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return `data:audio/wav;base64,${btoa(binary)}`;
-}
-
 function loadSoundLevel(): TimerSoundLevel {
   try {
     const raw = localStorage.getItem(SOUND_STORAGE_KEY);
@@ -417,30 +356,14 @@ function loadSoundLevel(): TimerSoundLevel {
   return 'loud';
 }
 
-function isLegacyIosWithoutAudioSession(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const nav = navigator as Navigator & { audioSession?: { type: string } };
-  if (nav.audioSession) return false;
-  const ua = navigator.userAgent || '';
-  const isIos =
-    /iPad|iPhone|iPod/.test(ua) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  return isIos;
-}
-
 type Listener = (level: TimerSoundLevel) => void;
 
-class TimerAudioEngine {
+export class TimerAudioEngine {
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private audioBuffers = new Map<TimerCue, AudioBuffer>();
-  private wavUrls = new Map<TimerCue, string>();
-  private fallbackEl: HTMLAudioElement | null = null;
-  private silentWavUri: string | null = null;
   private keepAliveHolders = new Set<string>();
-  private keepAliveNode: OscillatorNode | null = null;
-  private keepAliveGain: GainNode | null = null;
-  private keepAliveInterval: number | null = null;
+  private resumeCheckInterval: number | null = null;
   private lifecycleBound = false;
   private level: TimerSoundLevel = loadSoundLevel();
   private listeners = new Set<Listener>();
@@ -477,21 +400,22 @@ class TimerAudioEngine {
 
   /**
    * Call synchronously inside a user tap/click handler BEFORE any `await`.
-   * Unlocks both Web Audio and HTMLAudioElement so subsequent timer cues
-   * play reliably even after long silent stretches or with iOS mute switch on.
+   * Configures the audio session for background-music mixing (`ambient`) and
+   * unlocks Web Audio without triggering exclusive HTMLAudioElement media focus.
    */
   unlock(): void {
     if (typeof window === 'undefined') return;
     this.configureAudioSession();
     this.bindLifecycle();
 
-    // 1. Unlock Web Audio synchronously
     const ctx = this.ensureContext();
     if (ctx) {
       if ((ctx.state as string) !== 'running') {
         ctx.resume().catch(() => {});
       }
       try {
+        // 1-sample silent buffer unlocks iOS Web Audio cleanly without grabbing
+        // exclusive media focus or interrupting Spotify/Apple Music.
         const silent = ctx.createBuffer(1, 1, ctx.sampleRate);
         const src = ctx.createBufferSource();
         src.buffer = silent;
@@ -501,29 +425,12 @@ class TimerAudioEngine {
         // ignore
       }
     }
-
-    // 2. Unlock reusable HTMLAudioElement synchronously on the gesture
-    try {
-      const el = this.ensureFallbackElement();
-      if (el) {
-        if (!this.silentWavUri) this.silentWavUri = createSilentWavDataUri();
-        if (el.paused) {
-          el.src = this.silentWavUri;
-          el.volume = 0.01;
-          const p = el.play();
-          if (p && typeof p.catch === 'function') {
-            p.catch(() => {});
-          }
-        }
-      }
-    } catch {
-      // ignore
-    }
   }
 
   /**
-   * Keeps the AudioContext awake while at least one timer is actively running.
-   * Prevents mobile browsers from auto-suspending audio during 60s stretches.
+   * Monitors AudioContext health while at least one timer is actively running,
+   * automatically resuming it if the OS suspends/interrupts it — without
+   * playing a continuous silent stream that would steal music-app audio focus.
    */
   setKeepAlive(holderId: string, active: boolean): void {
     if (active) {
@@ -533,65 +440,39 @@ class TimerAudioEngine {
     }
 
     if (this.keepAliveHolders.size > 0) {
-      this.startKeepAlive();
+      this.startResumeMonitor();
     } else {
-      this.stopKeepAlive();
+      this.stopResumeMonitor();
     }
   }
 
-  /** Plays a distinct, loud timer cue with automatic Web Audio / WAV fallback. */
+  /** Plays a distinct, loud timer cue via Web Audio so background music keeps playing. */
   play(cue: TimerCue): void {
     if (this.level === 'muted') return;
     if (typeof window === 'undefined') return;
 
+    this.configureAudioSession();
     this.triggerHaptics(cue);
     const gainVal = LEVEL_GAIN[this.level];
 
-    // On older iOS Safari without `navigator.audioSession`, HTMLAudioElement
-    // plays through the media channel even when the side mute switch is on.
-    if (isLegacyIosWithoutAudioSession()) {
-      if (this.playViaHtmlAudio(cue, gainVal)) return;
-    }
-
     const ctx = this.ensureContext();
-    if (ctx && (ctx.state as string) === 'running') {
-      if (this.playViaWebAudio(ctx, cue, gainVal)) return;
-    }
+    if (!ctx) return;
 
-    // AudioContext is suspended/interrupted or unavailable — try resuming AND
-    // fall back to HTMLAudioElement if resume doesn't complete right away.
-    if (ctx && (ctx.state as string) !== 'closed') {
-      let handled = false;
-      const fallbackTimer = window.setTimeout(() => {
-        if (!handled) {
-          handled = true;
-          this.playViaHtmlAudio(cue, gainVal);
-        }
-      }, 90);
-
-      ctx
-        .resume()
-        .then(() => {
-          if (handled) return;
-          if ((ctx.state as string) === 'running') {
-            handled = true;
-            window.clearTimeout(fallbackTimer);
-            if (!this.playViaWebAudio(ctx, cue, gainVal)) {
-              this.playViaHtmlAudio(cue, gainVal);
-            }
-          }
-        })
-        .catch(() => {
-          if (!handled) {
-            handled = true;
-            window.clearTimeout(fallbackTimer);
-            this.playViaHtmlAudio(cue, gainVal);
-          }
-        });
+    if ((ctx.state as string) === 'running') {
+      this.playViaWebAudio(ctx, cue, gainVal);
       return;
     }
 
-    this.playViaHtmlAudio(cue, gainVal);
+    // AudioContext was suspended or interrupted by the OS — resume first, then
+    // play immediately so the cue is never silently lost on a frozen clock.
+    ctx
+      .resume()
+      .then(() => {
+        if ((ctx.state as string) === 'running') {
+          this.playViaWebAudio(ctx, cue, gainVal);
+        }
+      })
+      .catch(() => {});
   }
 
   private configureAudioSession(): void {
@@ -599,8 +480,10 @@ class TimerAudioEngine {
       const nav = navigator as Navigator & {
         audioSession?: { type: string };
       };
-      if (nav.audioSession && nav.audioSession.type !== 'playback') {
-        nav.audioSession.type = 'playback';
+      // 'ambient' mixes concurrently with Spotify, Apple Music, Podcasts, etc.
+      // without pausing them (unlike 'playback', which is exclusive on iOS).
+      if (nav.audioSession && nav.audioSession.type !== 'ambient') {
+        nav.audioSession.type = 'ambient';
       }
     } catch {
       // ignore unsupported browsers
@@ -667,8 +550,8 @@ class TimerAudioEngine {
       const src = ctx.createBufferSource();
       const gain = ctx.createGain();
       src.buffer = buffer;
-      // Boost loud mode slightly into the limiter for maximum clarity on small speakers.
-      gain.gain.value = gainVal >= 0.9 ? 1.25 : gainVal;
+      // Boost loud mode slightly into the limiter so cues project clearly over music.
+      gain.gain.value = gainVal >= 0.9 ? 1.35 : gainVal;
       src.connect(gain);
       gain.connect(this.compressor ?? ctx.destination);
       src.start(0);
@@ -678,56 +561,14 @@ class TimerAudioEngine {
     }
   }
 
-  private ensureFallbackElement(): HTMLAudioElement | null {
-    if (typeof Audio === 'undefined') return null;
-    if (!this.fallbackEl) {
-      const el = new Audio();
-      el.preload = 'auto';
-      el.setAttribute('playsinline', 'true');
-      this.fallbackEl = el;
-    }
-    return this.fallbackEl;
-  }
-
-  private getWavUrl(cue: TimerCue): string | null {
-    const existing = this.wavUrls.get(cue);
-    if (existing) return existing;
-    if (typeof Blob === 'undefined' || typeof URL === 'undefined') return null;
-    try {
-      const samples = renderCueSamples(cue, 22050);
-      const wav = encodeWav(samples, 22050);
-      const blob = new Blob([wav], { type: 'audio/wav' });
-      const url = URL.createObjectURL(blob);
-      this.wavUrls.set(cue, url);
-      return url;
-    } catch {
-      return null;
-    }
-  }
-
-  private playViaHtmlAudio(cue: TimerCue, gainVal: number): boolean {
-    try {
-      const el = this.ensureFallbackElement();
-      const url = this.getWavUrl(cue);
-      if (!el || !url) return false;
-      el.pause();
-      if (el.src !== url) el.src = url;
-      el.currentTime = 0;
-      el.volume = Math.max(0, Math.min(1, gainVal));
-      const p = el.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {});
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   private triggerHaptics(cue: TimerCue): void {
     try {
       const pattern = HAPTIC_PATTERNS[cue];
-      if (pattern && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      if (
+        pattern &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.vibrate === 'function'
+      ) {
         navigator.vibrate(pattern);
       }
     } catch {
@@ -735,61 +576,28 @@ class TimerAudioEngine {
     }
   }
 
-  private startKeepAlive(): void {
+  private startResumeMonitor(): void {
     if (typeof window === 'undefined') return;
     this.bindLifecycle();
-    const ctx = this.ensureContext();
-    if (ctx && !this.keepAliveNode) {
-      try {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        // Truly silent keep-alive signal so mobile browsers don't suspend AudioContext
-        // during 60s passive stretches.
-        osc.frequency.value = 1;
-        gain.gain.value = 0.000001;
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        this.keepAliveNode = osc;
-        this.keepAliveGain = gain;
-      } catch {
-        this.keepAliveNode = null;
-        this.keepAliveGain = null;
-      }
-    }
-
-    if (this.keepAliveInterval === null) {
-      this.keepAliveInterval = window.setInterval(() => {
+    if (this.resumeCheckInterval === null) {
+      this.resumeCheckInterval = window.setInterval(() => {
         if (this.keepAliveHolders.size === 0) return;
         const c = this.ctx;
-        if (c && (c.state as string) !== 'running' && (c.state as string) !== 'closed') {
+        if (
+          c &&
+          (c.state as string) !== 'running' &&
+          (c.state as string) !== 'closed'
+        ) {
           c.resume().catch(() => {});
         }
       }, 4000);
     }
   }
 
-  private stopKeepAlive(): void {
-    if (this.keepAliveInterval !== null) {
-      window.clearInterval(this.keepAliveInterval);
-      this.keepAliveInterval = null;
-    }
-    if (this.keepAliveNode) {
-      try {
-        this.keepAliveNode.stop();
-        this.keepAliveNode.disconnect();
-      } catch {
-        // ignore
-      }
-      this.keepAliveNode = null;
-    }
-    if (this.keepAliveGain) {
-      try {
-        this.keepAliveGain.disconnect();
-      } catch {
-        // ignore
-      }
-      this.keepAliveGain = null;
+  private stopResumeMonitor(): void {
+    if (this.resumeCheckInterval !== null) {
+      window.clearInterval(this.resumeCheckInterval);
+      this.resumeCheckInterval = null;
     }
   }
 
@@ -803,9 +611,6 @@ class TimerAudioEngine {
       const c = this.ensureContext();
       if (c && (c.state as string) !== 'running') {
         c.resume().catch(() => {});
-      }
-      if (!this.keepAliveNode) {
-        this.startKeepAlive();
       }
     };
     document.addEventListener('visibilitychange', recover);

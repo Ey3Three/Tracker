@@ -569,6 +569,10 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                             Test Finish
                           </button>
                         </div>
+
+                        <p className="text-[11px] text-white/65 leading-snug">
+                          Plays over your music apps. On iPhone, keep the side Silent switch off to hear chimes while music plays.
+                        </p>
                       </div>
                     </div>
                   </motion.div>

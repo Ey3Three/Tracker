@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  encodeWav,
   renderCueSamples,
+  TimerAudioEngine,
   TimerCue,
 } from '../src/audio/timerAudio';
 
@@ -33,10 +33,8 @@ describe('timerAudio synthesis', () => {
       const samples = renderCueSamples(cue, 22050);
       expect(samples.length).toBeGreaterThan(2000);
       const { peak, rms } = peakAndRms(samples);
-      // Peak normalized near 0.96 (loud, without digital clipping > 1.0)
       expect(peak).toBeGreaterThan(0.9);
       expect(peak).toBeLessThanOrEqual(1.0);
-      // Strong RMS energy so cues cut through on small phone speakers
       expect(rms).toBeGreaterThan(0.15);
     }
   });
@@ -48,31 +46,90 @@ describe('timerAudio synthesis', () => {
     const passive = renderCueSamples('passive', sr);
     const complete = renderCueSamples('complete', sr);
 
-    // Countdown pip is shortest; active & passive are distinct medium chimes; complete is longest fanfare
     expect(countdown.length).toBeLessThan(active.length);
     expect(active.length).toBeLessThan(passive.length);
     expect(passive.length).toBeLessThan(complete.length);
   });
+});
 
-  it('encodes a valid 16-bit mono PCM WAV header and payload', () => {
-    const samples = renderCueSamples('active', 22050);
-    const wav = encodeWav(samples, 22050);
-    expect(wav.byteLength).toBe(44 + samples.length * 2);
+describe('TimerAudioEngine music mixing & recovery', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
 
-    const view = new DataView(wav);
-    const ascii = (offset: number, len: number) =>
-      String.fromCharCode(
-        ...Array.from({ length: len }, (_, i) => view.getUint8(offset + i)),
-      );
+  it('uses ambient audioSession so background music apps keep playing and resumes suspended contexts', async () => {
+    const startedBuffers: number[] = [];
+    let state: 'running' | 'suspended' = 'suspended';
 
-    expect(ascii(0, 4)).toBe('RIFF');
-    expect(ascii(8, 4)).toBe('WAVE');
-    expect(ascii(12, 4)).toBe('fmt ');
-    expect(view.getUint16(20, true)).toBe(1); // PCM
-    expect(view.getUint16(22, true)).toBe(1); // Mono
-    expect(view.getUint32(24, true)).toBe(22050); // Sample rate
-    expect(view.getUint16(34, true)).toBe(16); // 16-bit
-    expect(ascii(36, 4)).toBe('data');
-    expect(view.getUint32(40, true)).toBe(samples.length * 2);
+    const mockResume = vi.fn(async () => {
+      state = 'running';
+    });
+
+    class FakeAudioContext {
+      sampleRate = 22050;
+      destination = {};
+      get state() {
+        return state;
+      }
+      resume = mockResume;
+      createBuffer(_ch: number, len: number, sr: number) {
+        const data = new Float32Array(len);
+        return {
+          length: len,
+          sampleRate: sr,
+          getChannelData: () => data,
+        };
+      }
+      createBufferSource() {
+        const node = {
+          buffer: null as { length: number } | null,
+          connect: vi.fn(),
+          start: vi.fn(() => {
+            if (node.buffer) startedBuffers.push(node.buffer.length);
+          }),
+        };
+        return node;
+      }
+      createGain() {
+        return { gain: { value: 1 }, connect: vi.fn() };
+      }
+      createDynamicsCompressor() {
+        return {
+          threshold: { value: 0 },
+          knee: { value: 0 },
+          ratio: { value: 0 },
+          attack: { value: 0 },
+          release: { value: 0 },
+          connect: vi.fn(),
+        };
+      }
+    }
+
+    const audioSession = { type: 'auto' };
+    const htmlAudioSpy = vi.fn();
+
+    vi.stubGlobal('window', {
+      AudioContext: FakeAudioContext,
+      addEventListener: vi.fn(),
+      setInterval: vi.fn(() => 1),
+      clearInterval: vi.fn(),
+    });
+    vi.stubGlobal('navigator', { audioSession });
+    vi.stubGlobal('Audio', htmlAudioSpy);
+
+    const engine = new TimerAudioEngine();
+    engine.unlock();
+
+    // Must configure 'ambient' (never 'playback') and never touch HTMLAudioElement
+    expect(audioSession.type).toBe('ambient');
+    expect(htmlAudioSpy).not.toHaveBeenCalled();
+
+    // Simulate OS suspending the AudioContext mid-session, then playing a cue
+    state = 'suspended';
+    engine.play('active');
+    await Promise.resolve();
+
+    expect(mockResume).toHaveBeenCalled();
+    expect(startedBuffers.some((len) => len > 2000)).toBe(true);
   });
 });
