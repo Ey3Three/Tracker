@@ -20,10 +20,11 @@ import {
 import { addDays, dateKey, formatShortDate, parseDate, todayKey } from '../engine';
 import { MoodKey, PoseGoal, PracticeLog } from '../types';
 
-type LogSection = 'session' | 'body' | 'notes';
+export type LogSection = 'session' | 'body' | 'notes';
 
 interface LogPracticeModalProps {
   open: boolean;
+  initialSection?: LogSection;
   draft: PracticeLog;
   editingExisting: boolean;
   goals: PoseGoal[];
@@ -39,6 +40,7 @@ const toggleArrayItem = (arr: string[], item: string): string[] =>
 
 export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
   open,
+  initialSection = 'session',
   draft,
   editingExisting,
   goals,
@@ -48,16 +50,18 @@ export const LogPracticeModal: React.FC<LogPracticeModalProps> = ({
   onSave,
   onDelete,
 }) => {
-  const [section, setSection] = useState<LogSection>('session');
+  const [section, setSection] = useState<LogSection>(initialSection);
   const [deleteArmed, setDeleteArmed] = useState(false);
   const dateInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      setSection(initialSection);
+    } else {
       setDeleteArmed(false);
       setSection('session');
     }
-  }, [open]);
+  }, [open, initialSection]);
 
   useEffect(() => {
     setDeleteArmed(false);

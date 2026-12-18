@@ -32,12 +32,13 @@ import { mergeWorkspaces, StoredGoal, StoredLog, Workspace } from './sync/model'
 import { AppView, PoseGoal, PracticeLog } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { JournalView } from './components/JournalView';
-import { LogPracticeModal } from './components/LogPracticeModal';
+import { LogPracticeModal, LogSection } from './components/LogPracticeModal';
 import { PracticeView } from './components/PracticeView';
 import { ProgressView } from './components/ProgressView';
 import { SyncSheet } from './components/SyncSheet';
 import { TodayDashboard } from './components/TodayDashboard';
 import { TopBar } from './components/TopBar';
+import { useIntervalTimer } from './hooks/useIntervalTimer';
 import { useSessionTimer } from './hooks/useSessionTimer';
 
 const VIEW_STORAGE_KEY = 'yogaJourney.view';
@@ -110,6 +111,7 @@ function YogaJourneyApp() {
     return existing ? structuredClone(existing) : blankLog(t);
   });
   const [logModalOpen, setLogModalOpen] = useState(false);
+  const [logModalSection, setLogModalSection] = useState<LogSection>('session');
   const [calMonthDate, setCalMonthDate] = useState<Date>(() => new Date());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [xpPopMsg, setXpPopMsg] = useState<string | null>(null);
@@ -462,11 +464,51 @@ function YogaJourneyApp() {
   );
 
   const openLogModal = useCallback(
-    (date: string) => {
+    (date: string, section: LogSection = 'session') => {
       selectDate(date);
+      setLogModalSection(section);
       setLogModalOpen(true);
     },
     [selectDate],
+  );
+
+  // Auto-save live in-practice journal notes/questions directly into today's log.
+  const handleSaveQuickJournal = useCallback(
+    ({ notes, questions }: { notes: string; questions: string }) => {
+      const t = todayKey();
+      const existing = wsRef.current.logs[t];
+      const trimmedNotes = notes.trim();
+      const trimmedQuestions = questions.trim();
+
+      // Don't create a blank log entry if the user cleared everything on a day with no log yet.
+      if (!existing && !trimmedNotes && !trimmedQuestions) return;
+
+      // Skip no-op commits to avoid redundant syncs.
+      if (
+        existing &&
+        existing.notes === trimmedNotes &&
+        existing.questions === trimmedQuestions
+      ) {
+        return;
+      }
+
+      if (!existing) armXpPop();
+      commit((w) => {
+        const cur = w.logs[t];
+        const base: PracticeLog = cur ? structuredClone(cur) : blankLog(t);
+        const updated: StoredLog = {
+          ...base,
+          notes: trimmedNotes,
+          questions: trimmedQuestions,
+          pageId: cur?.pageId ?? null,
+          updatedAt: nowIso(),
+        };
+        const deletedLogs = { ...w.deletedLogs };
+        delete deletedLogs[t];
+        return { ...w, logs: { ...w.logs, [t]: updated }, deletedLogs };
+      });
+    },
+    [armXpPop, commit],
   );
 
   const saveDraft = useCallback(() => {
@@ -575,6 +617,7 @@ function YogaJourneyApp() {
         return { ...w, logs: { ...w.logs, [t]: logged }, deletedLogs };
       });
       if (savedLog) setDraft(structuredClone(savedLog));
+      setLogModalSection('notes');
       setLogModalOpen(true);
       showToast('Practice logged 🧘 Add your journal if you like.');
     },
@@ -582,6 +625,7 @@ function YogaJourneyApp() {
   );
 
   const sessionTimer = useSessionTimer(handleSessionComplete);
+  const intervalTimer = useIntervalTimer(showToast);
 
   const handleLogTimerSession = useCallback(
     ({
@@ -721,6 +765,7 @@ function YogaJourneyApp() {
           practicedToday={logs.has(today)}
           onOpenTodayLog={() => openLogModal(today)}
           sessionTimer={sessionTimer}
+          intervalTimer={intervalTimer}
         />
 
         <main className="overflow-x-clip">
@@ -771,9 +816,14 @@ function YogaJourneyApp() {
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
               >
                 <PracticeView
+                  today={today}
+                  todayLog={logs.get(today)}
                   sessionTimer={sessionTimer}
+                  intervalTimer={intervalTimer}
                   logs={logs}
                   goals={goals}
+                  onSaveQuickJournal={handleSaveQuickJournal}
+                  onOpenFullLog={(sec) => openLogModal(today, sec ?? 'notes')}
                   onLogTimerSession={handleLogTimerSession}
                   onStepUpGoal={handleStepUpGoal}
                   onAddGoal={handleAddGoal}
@@ -820,6 +870,9 @@ function YogaJourneyApp() {
               >
                 <JournalView
                   logs={logs}
+                  intervalTimer={intervalTimer}
+                  sessionTimer={sessionTimer}
+                  onBackToTimer={() => changeView('practice')}
                   onOpenLog={openLogModal}
                   onToast={showToast}
                 />
@@ -830,6 +883,7 @@ function YogaJourneyApp() {
 
         <LogPracticeModal
           open={logModalOpen}
+          initialSection={logModalSection}
           draft={draft}
           editingExisting={logs.has(draft.date)}
           goals={goals}

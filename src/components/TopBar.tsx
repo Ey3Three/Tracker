@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, CalendarDays, Check, Plus, Sun, Timer } from 'lucide-react';
 import { AppView } from '../types';
+import { IntervalTimerController } from '../hooks/useIntervalTimer';
 import {
   formatSessionPillClock,
   SessionTimerController,
@@ -13,6 +14,7 @@ interface TopBarProps {
   practicedToday: boolean;
   onOpenTodayLog: () => void;
   sessionTimer: SessionTimerController;
+  intervalTimer: IntervalTimerController;
 }
 
 const NAV_ITEMS: {
@@ -32,10 +34,28 @@ export const TopBar: React.FC<TopBarProps> = ({
   practicedToday,
   onOpenTodayLog,
   sessionTimer,
+  intervalTimer,
 }) => {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const showSessionPill =
     view !== 'practice' && sessionTimer.started && sessionTimer.left > 0;
+  const showIntervalPill =
+    view !== 'practice' && intervalTimer.started && !intervalTimer.done;
+
+  const intervalSeg = intervalTimer.curSeg;
+  const intervalPillBg =
+    !intervalSeg || intervalSeg.kind === 'active'
+      ? 'bg-[#D82900] hover:bg-[#b82300]'
+      : intervalSeg.kind === 'prep'
+        ? 'bg-[#15803D] hover:bg-[#166534]'
+        : 'bg-[#2563EB] hover:bg-[#1d4ed8]';
+  const intervalPhaseShort =
+    !intervalSeg || intervalSeg.kind === 'active'
+      ? 'Engage'
+      : intervalSeg.kind === 'prep'
+        ? 'Ready'
+        : 'Rest';
+  const intervalCountdown = Math.max(0, Math.ceil(intervalTimer.leftSecs));
 
   const handleKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
@@ -105,6 +125,33 @@ export const TopBar: React.FC<TopBarProps> = ({
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            {showIntervalPill && (
+              <button
+                type="button"
+                onClick={() => onChangeView('practice')}
+                aria-label={
+                  intervalTimer.running
+                    ? `Interval timer running (${intervalPhaseShort}, ${intervalCountdown}s left), return to Practice`
+                    : `Interval timer paused (${intervalPhaseShort}, ${intervalCountdown}s left), return to Practice`
+                }
+                title="Return to interval timer"
+                className={`min-h-[38px] px-3 py-1.5 rounded-full text-white text-xs sm:text-sm font-bold font-mono-num whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs ${intervalPillBg}`}
+              >
+                <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                  {intervalTimer.running && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex rounded-full h-2 w-2 ${
+                      intervalTimer.running ? 'bg-white' : 'bg-white/50'
+                    }`}
+                  />
+                </span>
+                <span className="hidden xs:inline sm:inline">{intervalPhaseShort}</span>
+                <span>{intervalCountdown}s</span>
+              </button>
+            )}
+
             {showSessionPill && (
               <button
                 type="button"

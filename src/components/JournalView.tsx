@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { Copy, Plus, Search, X } from 'lucide-react';
+import { ArrowRight, Copy, Pause, Play, Plus, Search, Timer, X } from 'lucide-react';
 import { GOAL_DAYS, MONTHS, MOODS } from '../constants';
 import {
   extractQuestions,
@@ -9,16 +9,27 @@ import {
   parseDate,
   todayKey,
 } from '../engine';
+import { IntervalTimerController } from '../hooks/useIntervalTimer';
+import {
+  formatSessionPillClock,
+  SessionTimerController,
+} from '../hooks/useSessionTimer';
 import { PracticeLog } from '../types';
 
 interface JournalViewProps {
   logs: Map<string, PracticeLog>;
-  onOpenLog: (date: string) => void;
+  intervalTimer: IntervalTimerController;
+  sessionTimer: SessionTimerController;
+  onBackToTimer: () => void;
+  onOpenLog: (date: string, section?: 'session' | 'body' | 'notes') => void;
   onToast: (msg: string) => void;
 }
 
 export const JournalView: React.FC<JournalViewProps> = ({
   logs,
+  intervalTimer,
+  sessionTimer,
+  onBackToTimer,
   onOpenLog,
   onToast,
 }) => {
@@ -77,8 +88,81 @@ export const JournalView: React.FC<JournalViewProps> = ({
     }
   };
 
+  const intervalActive = intervalTimer.started && !intervalTimer.done;
+  const sessionActive = sessionTimer.started && sessionTimer.left > 0;
+  const showTimerBanner = intervalActive || sessionActive;
+
+  const intervalBg = !intervalTimer.curSeg || intervalTimer.curSeg.kind === 'active'
+    ? 'bg-[#D82900]'
+    : intervalTimer.curSeg.kind === 'prep'
+      ? 'bg-[#15803D]'
+      : 'bg-[#2563EB]';
+
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-[1.7fr_1fr] gap-6 items-start pb-24 sm:pb-12">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-5 pb-24 sm:pb-12">
+      {showTimerBanner && (
+        <div
+          className={`rounded-2xl px-4 py-3 text-white shadow-md flex items-center justify-between gap-3 flex-wrap ${
+            intervalActive ? intervalBg : 'bg-zinc-950 border border-zinc-800'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Timer className="w-5 h-5 shrink-0 opacity-90" />
+            <div className="min-w-0">
+              <div className="text-xs font-bold uppercase tracking-[0.12em] text-white/85 truncate">
+                {intervalActive
+                  ? `${intervalTimer.curSeg?.label ?? 'Interval'} · ${intervalTimer.running ? 'Running' : 'Paused'}`
+                  : `Full practice · ${sessionTimer.running ? 'Running' : 'Paused'}`}
+              </div>
+              <div className="text-lg font-extrabold font-mono-num leading-tight">
+                {intervalActive
+                  ? `${Math.max(0, Math.ceil(intervalTimer.leftSecs))}s`
+                  : formatSessionPillClock(sessionTimer.left)}
+                {intervalActive && sessionActive && (
+                  <span className="ml-2 text-xs font-semibold text-white/80">
+                    · Full {formatSessionPillClock(sessionTimer.left)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                intervalActive
+                  ? intervalTimer.startOrPause()
+                  : sessionTimer.running
+                    ? sessionTimer.pause()
+                    : sessionTimer.start()
+              }
+              aria-label={
+                (intervalActive ? intervalTimer.running : sessionTimer.running)
+                  ? 'Pause timer'
+                  : 'Resume timer'
+              }
+              className="min-h-[40px] min-w-[40px] rounded-xl bg-black/25 hover:bg-black/35 grid place-items-center cursor-pointer transition-colors"
+            >
+              {(intervalActive ? intervalTimer.running : sessionTimer.running) ? (
+                <Pause className="w-4 h-4 fill-current" />
+              ) : (
+                <Play className="w-4 h-4 fill-current" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onBackToTimer}
+              className="min-h-[40px] px-4 rounded-xl bg-white text-zinc-950 hover:bg-zinc-100 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <span>Back to Timer</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-[1.7fr_1fr] gap-6 items-start">
       {/* Practice Journal */}
       <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -97,11 +181,11 @@ export const JournalView: React.FC<JournalViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onOpenLog(todayKey())}
+            onClick={() => onOpenLog(todayKey(), 'notes')}
             className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Log practice</span>
+            <span>Write today’s note</span>
           </button>
         </div>
 
@@ -442,6 +526,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
           </>
         )}
       </aside>
+      </div>
     </div>
   );
 };

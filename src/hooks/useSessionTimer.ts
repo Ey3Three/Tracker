@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { timerAudio } from '../audio/timerAudio';
 import { dateKey } from '../engine';
 
 // Full practice session: counts down from 1 hour 15 minutes and logs the
@@ -123,7 +124,6 @@ export function useSessionTimer(
   endAtRef.current = endAt;
   leftRef.current = left;
 
-  const audioRef = useRef<AudioContext | null>(null);
   const wakeRef = useRef<WakeLockSentinel | null>(null);
   const lastChimeRef = useRef<number>(
     Math.floor(Math.max(0, SESSION_SECS - left) / CHIME_EVERY_SECS),
@@ -133,54 +133,16 @@ export function useSessionTimer(
   const startingRef = useRef(false);
   const mountedRef = useRef(true);
 
-  const tone = useCallback((freq: number, at: number, dur: number, vol = 0.22) => {
-    const ctx = audioRef.current;
-    if (!ctx) return;
-    try {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      const t0 = ctx.currentTime + at;
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      osc.start(t0);
-      osc.stop(t0 + dur + 0.05);
-    } catch {
-      // ignore audio errors
-    }
+  const startSound = useCallback(() => {
+    timerAudio.play('prep');
   }, []);
 
-  const startSound = useCallback(() => {
-    tone(523, 0, 0.5);
-    tone(784, 0.18, 0.9);
-  }, [tone]);
-
   const quarterSound = useCallback(() => {
-    tone(659, 0, 1.2, 0.14);
-  }, [tone]);
+    timerAudio.play('quarter');
+  }, []);
 
   const endSound = useCallback(() => {
-    tone(784, 0, 1.4);
-    tone(659, 0.45, 1.4);
-    tone(523, 0.9, 2.4);
-  }, [tone]);
-
-  const ensureAudio = useCallback(async () => {
-    try {
-      if (!audioRef.current) {
-        const Ctx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (Ctx) audioRef.current = new Ctx();
-      }
-      if (audioRef.current?.state === 'suspended') await audioRef.current.resume();
-    } catch {
-      audioRef.current = null;
-    }
+    timerAudio.play('sessionEnd');
   }, []);
 
   const holdScreen = useCallback(async () => {
@@ -212,8 +174,7 @@ export function useSessionTimer(
       mountedRef.current = false;
       if (completedTimerRef.current) window.clearTimeout(completedTimerRef.current);
       releaseScreen();
-      audioRef.current?.close().catch(() => {});
-      audioRef.current = null;
+      timerAudio.setKeepAlive('session', false);
     };
   }, [releaseScreen]);
 
@@ -240,8 +201,11 @@ export function useSessionTimer(
 
   // Tick while running; also catch up after the phone wakes or app reloads.
   useEffect(() => {
-    if (endAt === null) return;
-    ensureAudio();
+    if (endAt === null) {
+      timerAudio.setKeepAlive('session', false);
+      return;
+    }
+    timerAudio.setKeepAlive('session', true);
     holdScreen();
     const tick = () => {
       const remaining = (endAt - Date.now()) / 1000;
@@ -262,7 +226,6 @@ export function useSessionTimer(
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         tick();
-        ensureAudio();
         holdScreen();
       }
     };
@@ -270,14 +233,16 @@ export function useSessionTimer(
     return () => {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVisible);
+      timerAudio.setKeepAlive('session', false);
     };
-  }, [endAt, finish, ensureAudio, holdScreen, quarterSound]);
+  }, [endAt, finish, holdScreen, quarterSound]);
 
   const start = useCallback(async () => {
     if (startingRef.current || endAtRef.current !== null) return;
+    // Unlock audio synchronously inside the user gesture before any await.
+    timerAudio.unlock();
     startingRef.current = true;
     try {
-      await ensureAudio();
       await holdScreen();
       if (!mountedRef.current) return;
       const curLeft = leftRef.current;
@@ -289,7 +254,7 @@ export function useSessionTimer(
     } finally {
       startingRef.current = false;
     }
-  }, [ensureAudio, holdScreen, startSound]);
+  }, [holdScreen, startSound]);
 
   const pause = useCallback(() => {
     const curEndAt = endAtRef.current;

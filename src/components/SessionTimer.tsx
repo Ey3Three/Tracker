@@ -1,4 +1,5 @@
 import React from 'react';
+import { BookOpen } from 'lucide-react';
 import {
   formatSessionClock,
   SessionTimerController,
@@ -6,9 +7,15 @@ import {
 
 interface SessionTimerProps {
   timer: SessionTimerController;
+  onOpenQuickJournal?: () => void;
+  hasNotesToday?: boolean;
 }
 
-export const SessionTimer: React.FC<SessionTimerProps> = ({ timer }) => {
+export const SessionTimer: React.FC<SessionTimerProps> = ({
+  timer,
+  onOpenQuickJournal,
+  hasNotesToday = false,
+}) => {
   const { left, started, running, pct, start, pause, reset } = timer;
 
   return (
@@ -43,7 +50,7 @@ export const SessionTimer: React.FC<SessionTimerProps> = ({ timer }) => {
                   : 'Tap Start Practice when you step on the mat.'}
             </div>
           </div>
-          <div className="flex gap-2.5 shrink-0">
+          <div className="flex flex-wrap gap-2.5 shrink-0">
             {running ? (
               <button
                 type="button"
@@ -59,6 +66,22 @@ export const SessionTimer: React.FC<SessionTimerProps> = ({ timer }) => {
                 className="min-h-[52px] px-6 rounded-2xl bg-[#D82900] text-white font-bold text-base cursor-pointer hover:bg-[#b82300] transition-colors"
               >
                 {started ? 'Resume' : 'Start Practice'}
+              </button>
+            )}
+            {onOpenQuickJournal && (
+              <button
+                type="button"
+                onClick={onOpenQuickJournal}
+                className="min-h-[52px] px-4 rounded-2xl bg-white/10 text-white font-semibold text-sm sm:text-base inline-flex items-center gap-2 cursor-pointer hover:bg-white/20 transition-colors"
+              >
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>Journal</span>
+                {hasNotesToday && (
+                  <span
+                    className="h-2 w-2 rounded-full bg-emerald-400 shrink-0"
+                    aria-label="Notes saved today"
+                  />
+                )}
               </button>
             )}
             {started && (
